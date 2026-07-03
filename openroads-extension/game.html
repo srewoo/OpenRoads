@@ -136,7 +136,8 @@
   /* ---------- Overlay / Menu ---------- */
   #overlay {
     position: fixed; inset: 0; z-index: 50;
-    display: flex; align-items: center; justify-content: center;
+    display: flex; align-items: flex-start; justify-content: center;
+    overflow-y: auto;                    /* tall menus stay reachable on short screens */
     background: radial-gradient(circle at 50% 30%, rgba(255,255,255,0.12), rgba(20,26,38,0.7));
     backdrop-filter: blur(4px);
     transition: opacity 0.5s ease;
@@ -148,37 +149,46 @@
   #overlay.hidden .choice, #overlay.hidden button, #overlay.hidden input, #overlay.hidden .lock { pointer-events: none; }
   .menu {
     width: min(760px, 92vw);
+    margin: auto;                        /* centres vertically when it fits */
+    max-height: calc(100vh - 24px);      /* never taller than the screen */
+    display: flex; flex-direction: column;
     background: var(--ui-bg);
     border: 1px solid var(--ui-border);
     border-radius: 24px;
-    padding: 34px 38px 30px;
+    padding: 22px 38px 18px;
     backdrop-filter: blur(16px) saturate(120%);
     -webkit-backdrop-filter: blur(16px) saturate(120%);
     box-shadow: 0 20px 60px rgba(0,0,0,0.3);
     text-align: center;
   }
-  .menu h1 { font-size: 38px; font-weight: 800; letter-spacing: -1px; margin-bottom: 4px; }
+  /* Options scroll internally; the header (title) and footer (Start button) stay pinned so
+     the button is always visible without page scroll, however tall the options get. */
+  .menu-scroll { overflow-y: auto; min-height: 0; margin: 0 -10px; padding: 0 10px; }
+  .menu-footer { flex-shrink: 0; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); }
+  .menu-footer #start-btn { margin-top: 4px; }
+  #win-overlay .menu { display: block; max-height: none; }   /* win card keeps its natural layout */
+  .menu h1 { font-size: 30px; font-weight: 800; letter-spacing: -1px; margin-bottom: 2px; }
   .menu h1 .accent { background: linear-gradient(90deg,#9fd6c1,#a8c8ff); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
-  .menu .sub { font-size: 14px; opacity: 0.7; margin-bottom: 26px; }
+  .menu .sub { font-size: 13px; opacity: 0.7; margin-bottom: 12px; }
 
-  .group-title { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; opacity: 0.55; margin: 18px 0 10px; text-align: left; }
+  .group-title { font-size: 12px; text-transform: uppercase; letter-spacing: 2px; opacity: 0.55; margin: 12px 0 7px; text-align: left; }
   .choices { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
   .choice {
     flex: 1 1 0; min-width: 120px;
     pointer-events: auto; cursor: pointer;
     background: rgba(255,255,255,0.06);
     border: 1.5px solid rgba(255,255,255,0.14);
-    border-radius: 14px; padding: 14px 10px;
+    border-radius: 14px; padding: 10px 9px;
     transition: all 0.18s ease;
   }
   .choice:hover { background: rgba(255,255,255,0.12); transform: translateY(-2px); }
   .choice.active { border-color: #a8c8ff; background: rgba(168,200,255,0.16); box-shadow: 0 0 0 3px rgba(168,200,255,0.15); }
   .choice.locked { opacity: 0.55; }
   .choice .lock { font-size: 11px; font-weight: 600; margin-top: 4px; color: #ffd27a; }
-  #coin-bal { font-size: 13px; opacity: 0.85; margin-bottom: 20px; }
+  #coin-bal { font-size: 13px; opacity: 0.85; margin-bottom: 10px; }
   #coin-bal b { color: #ffd27a; }
-  .choice .icon { font-size: 30px; line-height: 1; }
-  .choice .name { font-size: 13px; font-weight: 600; margin-top: 8px; }
+  .choice .icon { font-size: 25px; line-height: 1; }
+  .choice .name { font-size: 13px; font-weight: 600; margin-top: 6px; }
   .choice .desc { font-size: 10.5px; opacity: 0.6; margin-top: 2px; }
 
   .seasons .choice { min-width: 110px; }
@@ -193,17 +203,17 @@
   .q-caption { font-size: 11px; line-height: 1.5; opacity: 0.6; max-width: 360px; margin: 6px auto 0; text-align: center; }
 
   #start-btn {
-    pointer-events: auto; cursor: pointer; margin-top: 30px;
+    pointer-events: auto; cursor: pointer; margin-top: 18px;
     font-size: 17px; font-weight: 700; letter-spacing: 0.5px;
     color: #16202e; background: linear-gradient(90deg,#aee0cc,#aeccff);
-    border: none; border-radius: 14px; padding: 15px 50px;
+    border: none; border-radius: 14px; padding: 14px 50px;
     transition: transform 0.15s ease, box-shadow 0.15s ease;
     box-shadow: 0 8px 24px rgba(140,180,230,0.35);
   }
   #start-btn:hover { transform: translateY(-2px); box-shadow: 0 12px 30px rgba(140,180,230,0.45); }
   #start-btn:active { transform: translateY(0); }
 
-  .footnote { font-size: 11px; opacity: 0.5; margin-top: 16px; }
+  .footnote { font-size: 11px; opacity: 0.5; margin-top: 10px; }
 
   /* paused pill */
   #pause-pill {
@@ -359,36 +369,41 @@
     <div class="menu">
       <h1>Open <span class="accent">Roads</span></h1>
       <div class="sub">A scenic procedural drive. Cruise in Zen, or take on the Challenge across road & wild terrain.</div>
-      <div id="coin-bal">🪙 <b id="coin-bal-n">0</b> coins</div>
 
-      <div class="group-title">Choose a mode</div>
-      <div class="choices" id="mode-choices"></div>
+      <div class="menu-scroll">
+        <div id="coin-bal">🪙 <b id="coin-bal-n">0</b> coins</div>
 
-      <div class="group-title">Choose your vehicle</div>
-      <div class="choices" id="vehicle-choices"></div>
+        <div class="group-title">Choose a mode</div>
+        <div class="choices" id="mode-choices"></div>
 
-      <div class="group-title">Choose a season</div>
-      <div class="choices seasons" id="season-choices"></div>
+        <div class="group-title">Choose your vehicle</div>
+        <div class="choices" id="vehicle-choices"></div>
 
-      <div class="group-title">Paint / Livery</div>
-      <div class="choices" id="livery-choices" style="gap:8px;flex-wrap:wrap;justify-content:center;"></div>
+        <div class="group-title">Choose a season</div>
+        <div class="choices seasons" id="season-choices"></div>
 
-      <div class="group-title">Art style</div>
-      <div class="choices" id="art-choices" style="gap:8px;justify-content:center;"></div>
+        <div class="group-title">Paint / Livery</div>
+        <div class="choices" id="livery-choices" style="gap:8px;flex-wrap:wrap;justify-content:center;"></div>
 
-      <div class="group-title">Settings</div>
-      <div id="settings-row">
-        <div class="set-vol">
-          <span>Volume</span>
-          <input type="range" id="vol" min="0" max="100" value="90">
-          <span id="vol-val">90</span>
+        <div class="group-title">Art style</div>
+        <div class="choices" id="art-choices" style="gap:8px;justify-content:center;"></div>
+
+        <div class="group-title">Settings</div>
+        <div id="settings-row">
+          <div class="set-vol">
+            <span>Volume</span>
+            <input type="range" id="vol" min="0" max="100" value="90">
+            <span id="vol-val">90</span>
+          </div>
+          <div class="choices" id="quality-choices"></div>
+          <div class="q-caption">Graphics quality — higher looks sharper with more detail &amp; shadows; lower runs smoother on slower devices. Applies on your next run.</div>
         </div>
-        <div class="choices" id="quality-choices"></div>
-        <div class="q-caption">Graphics quality — higher looks sharper with more detail &amp; shadows; lower runs smoother on slower devices. Applies on your next run.</div>
       </div>
 
-      <button id="start-btn">Start the Run →</button>
-      <div class="footnote">Arrow keys to drive · Spacebar to brake · Best enjoyed in fullscreen</div>
+      <div class="menu-footer">
+        <button id="start-btn">Start the Run →</button>
+        <div class="footnote">Arrow keys to drive · Spacebar to brake · Best enjoyed in fullscreen</div>
+      </div>
     </div>
   </div>
 

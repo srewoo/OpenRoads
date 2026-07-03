@@ -237,29 +237,64 @@ const SEASONS = {
 // ---------------------------------------------------------------------------
 // Ordered as an easy → hard ramp: warm-up speed, a gentle smash, then sustained
 // control, precision, navigation, and finally the high-skill speed/air/braking feats.
-const MISSIONS = [
-  { id: 'speed80',  label: 'Reach 80 km/h',                    short: '80' },
-  { id: 'tree',     label: 'Go off-road & smash a big tree',  short: '🌳' },
-  { id: 'hold70',   label: 'Hold 70+ km/h for 8s',            short: '8s', hasProgress: true },
-  { id: 'reverse',  label: 'Reverse 40 metres',               short: '40m', hasProgress: true },
-  { id: 'cones',    label: 'Bowl down a full set of cones',   short: '🚧', hasProgress: true },
-  { id: 'pond',     label: 'Cross an off-road pond',          short: '💧', hasProgress: true },
-  { id: 'hut',      label: 'Go off-road & flatten a hut',     short: '🛖' },
-  { id: 'speed120', label: 'Hit 120 km/h',                    short: '120' },
-  { id: 'jump',     label: 'Big air: clear a hill ramp',      short: '⛰️' },
-  { id: 'stop',     label: 'Emergency stop from 80+ (Space)', short: '🛑' }
+// Full mission pool, tagged by category. Each run draws MISSIONS_PER_RUN with a category
+// spread, so the objective list changes every drive instead of being the same fixed 10.
+const MISSION_POOL = [
+  // speed
+  { id: 'speed80',  cat: 'speed',   label: 'Reach 80 km/h',                    short: '80' },
+  { id: 'speed120', cat: 'speed',   label: 'Hit 120 km/h',                     short: '120' },
+  { id: 'speed150', cat: 'speed',   label: 'Hit 150 km/h',                     short: '150' },
+  { id: 'hold70',   cat: 'speed',   label: 'Hold 70+ km/h for 8s',             short: '8s', hasProgress: true },
+  { id: 'hold100',  cat: 'speed',   label: 'Hold 100+ km/h for 6s',            short: '6s', hasProgress: true },
+  // destruction
+  { id: 'tree',     cat: 'destroy', label: 'Go off-road & smash a big tree',   short: '🌳' },
+  { id: 'hut',      cat: 'destroy', label: 'Go off-road & flatten a hut',      short: '🛖' },
+  { id: 'cones',    cat: 'destroy', label: 'Bowl down a full set of cones',    short: '🚧', hasProgress: true },
+  { id: 'smash5',   cat: 'destroy', label: 'Smash 5 roadside objects',         short: '💥', hasProgress: true },
+  { id: 'smash8',   cat: 'destroy', label: 'Smash 8 roadside objects',         short: '💥', hasProgress: true },
+  // skill
+  { id: 'reverse',  cat: 'skill',   label: 'Reverse 40 metres',                short: '40m', hasProgress: true },
+  { id: 'stop',     cat: 'skill',   label: 'Emergency stop from 80+ (Space)',  short: '🛑' },
+  { id: 'jump',     cat: 'skill',   label: 'Big air: clear a hill ramp',       short: '⛰️' },
+  { id: 'drift150', cat: 'skill',   label: 'Drift for 150 m total',            short: '🌀', hasProgress: true },
+  { id: 'bigair2',  cat: 'skill',   label: 'Catch big air twice',              short: '✈️', hasProgress: true },
+  // exploration
+  { id: 'pond',     cat: 'explore', label: 'Cross an off-road pond',           short: '💧', hasProgress: true },
+  { id: 'offroad400', cat: 'explore', label: 'Drive 400 m off-road',           short: '🏕️', hasProgress: true },
+  { id: 'dist3k',   cat: 'explore', label: 'Cover 3 km in one run',            short: '🛣️', hasProgress: true },
+  { id: 'nearmiss3', cat: 'explore', label: '3 near-misses (animal/person)',   short: '🦌', hasProgress: true },
+  { id: 'coins250', cat: 'explore', label: 'Earn 250 coins this run',          short: '🪙', hasProgress: true }
 ];
+const MISSIONS_PER_RUN = 10;
+let MISSIONS = MISSION_POOL.slice(0, MISSIONS_PER_RUN);   // active set for the current run
+
+// Deterministic per-run mission PRNG (seeded from ROUTE_SEED) — reproducible and, crucially,
+// independent of Math.random so the draw never perturbs procedural scenery placement.
+function drawMissions(seed) {
+  let s = (seed ^ 0x5f356495) >>> 0;
+  const rnd = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+  const shuffled = (arr) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const cats = ['speed', 'destroy', 'skill', 'explore'];
+  const picked = [];
+  cats.forEach(c => { const inCat = shuffled(MISSION_POOL.filter(m => m.cat === c)); picked.push(inCat[0], inCat[1]); });  // 2 per category = 8
+  const rest = shuffled(MISSION_POOL.filter(m => !picked.includes(m)));         // fill remaining slots
+  while (picked.length < MISSIONS_PER_RUN && rest.length) picked.push(rest.shift());
+  // order the active list by the pool's canonical order for a stable-looking checklist
+  return MISSION_POOL.filter(m => picked.includes(m));
+}
 
 const Missions = {
   done: {},        // id -> true
   count: 0,
   reset() {
+    MISSIONS = drawMissions(typeof ROUTE_SEED === 'number' ? ROUTE_SEED : 1);
     this.done = {}; this.count = 0;
     MISSIONS.forEach(m => { this.done[m.id] = false; });
     renderMissionList();
   },
   complete(id) {
     if (State.mode !== 'challenge') return;   // Zen Drive has no objectives
+    if (!(id in this.done)) return;           // not one of this run's active objectives
     if (this.done[id]) return;
     this.done[id] = true; this.count++;
     addCoins(25);                             // objective reward
@@ -334,7 +369,18 @@ const State = {
   offRoad: false,    // currently off the asphalt
   runStart: 0,       // clock time at run start
   _lastCoinD: 0,     // distance bookmark for coin accrual
-  won: false
+  won: false,
+  // challenge stakes + run-summary stats
+  condition: 100,    // vehicle condition; hard hits chip it, <50 halves coin earning, 0 ends run
+  topSpeedRun: 0,    // fastest speed this run (km/h) for the summary
+  nearMisses: 0,     // near-miss count this run
+  smashCount: 0,     // objects smashed this run
+  // additional mission accumulators
+  hold100: 0,        // seconds held >= 100 km/h
+  offRoadDist: 0,    // metres driven off-road this run
+  jumpCount: 0,      // number of big-air launches this run
+  _wasAir: false,    // airborne edge-detect for jumpCount
+  countdown: 0       // 3-2-1-GO start countdown (seconds remaining; 0 = running)
 };
 
 const keys = { up: false, down: false, left: false, right: false, brake: false, drift: false };
@@ -344,8 +390,10 @@ const Settings = {
   volume: (() => { const v = parseFloat(lsGet('openroads_vol', '')); return isNaN(v) ? 0.9 : Math.max(0, Math.min(1, v)); })(),
   quality: (() => { const q = lsGet('openroads_quality', 'med'); return ['low', 'med', 'high'].includes(q) ? q : 'med'; })(),
   artStyle: (() => { const a = lsGet('openroads_art', 'cel'); return ['cel', 'flat'].includes(a) ? a : 'cel'; })(),
-  musicOn: lsGet('openroads_music', '1') !== '0'
+  musicOn: lsGet('openroads_music', '1') !== '0',
+  gore: lsGet('openroads_gore', '0') === '1'   // red blood on hits; off → stylized white poof
 };
+function setGore(on) { Settings.gore = !!on; lsSet('openroads_gore', on ? '1' : '0'); }
 function setVolume(v) {
   Settings.volume = Math.max(0, Math.min(1, v));
   lsSet('openroads_vol', Settings.volume);
@@ -355,15 +403,24 @@ function applyQuality() {
   if (!renderer) return;
   const q = Settings.quality;
   const dpr = window.devicePixelRatio || 1;
-  renderer.setPixelRatio(q === 'low' ? 1 : Math.min(dpr, q === 'high' ? 2 : 1.5));
+  // High caps at 1.75× (not 2×): FXAA already smooths edges, so the visual delta is nil
+  // while fragment cost drops ~24%.
+  renderer.setPixelRatio(q === 'low' ? 1 : Math.min(dpr, q === 'high' ? 1.75 : 1.5));
   renderer.shadowMap.enabled = q !== 'low';
   if (sunLight) {
     sunLight.castShadow = q !== 'low';
-    // scale shadow resolution with quality: cheaper on low-end, crisper on high-end
+    // scale shadow resolution AND coverage box with quality: high covers a wider area
+    // (fewer distant pop-ins) at higher res; medium stays tight and cheap.
     const sz = q === 'high' ? 2048 : (q === 'low' ? 512 : 1024);
     if (sunLight.shadow.mapSize.x !== sz) {
       sunLight.shadow.mapSize.set(sz, sz);
       if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; }
+    }
+    const ext = q === 'high' ? 90 : 60;
+    const cam = sunLight.shadow.camera;
+    if (cam.left !== -ext) {
+      cam.left = -ext; cam.right = ext; cam.top = ext; cam.bottom = -ext;
+      if (cam.updateProjectionMatrix) cam.updateProjectionMatrix();
     }
   }
   setupPost();   // rebuild the post pipeline for this quality (FXAA/bloom gating)
@@ -400,7 +457,14 @@ const LIVERIES = [
   { id: 'sunburst', name: 'Sunburst', color: 0xe8a13a, cost: 150 },
   { id: 'forest',   name: 'Forest',   color: 0x2f6b40, cost: 300 },
   { id: 'violet',   name: 'Violet',   color: 0x6a4fb0, cost: 300 },
-  { id: 'pearl',    name: 'Pearl',    color: 0xe7ebf0, cost: 500 }
+  { id: 'pearl',    name: 'Pearl',    color: 0xe7ebf0, cost: 500 },
+  { id: 'teal',     name: 'Teal',     color: 0x1f9c9c, cost: 700 },
+  { id: 'copper',   name: 'Copper',   color: 0xb87333, cost: 900 },
+  { id: 'royal',    name: 'Royal',    color: 0x1f3a93, cost: 1200 },
+  { id: 'rose',     name: 'Rose',     color: 0xe0709a, cost: 1600 },
+  { id: 'carbon',   name: 'Carbon',   color: 0x15171c, cost: 2400 },
+  { id: 'neon',     name: 'Neon',     color: 0x00e5a0, cost: 3200 },
+  { id: 'gold',     name: 'Gold',     color: 0xf4c542, cost: 6000 }   // aspirational: bloom-bright
 ];
 
 // Progression: earn coins by driving/smashing/missions; spend them to unlock vehicles + paint.
@@ -419,7 +483,11 @@ function tryUnlockLivery(id) {
   if (Progress.coins >= l.cost) { Progress.coins -= l.cost; Progress.liveries[id] = true; saveProgress(); return true; }
   return false;
 }
-function addCoins(n) { Progress.coins += n; }
+function addCoins(n) {
+  // damaged vehicles earn at half rate in challenge — a soft penalty, not a hard stop.
+  if (State.mode === 'challenge' && State.condition < 50) n *= 0.5;
+  Progress.coins += n;
+}
 function saveProgress() {
   lsSet('openroads_coins', Math.floor(Progress.coins));
   lsSet('openroads_unlocked', JSON.stringify(Progress.unlocked));
@@ -465,7 +533,9 @@ function setupPost() {
 }
 function resizePost() {
   if (!composer) return;
-  const dpr = renderer.getPixelRatio ? renderer.getPixelRatio() : 1;
+  // Post chain runs at ≤1.5× even when the base render is sharper — the two fullscreen
+  // passes (FXAA + bloom) are fill-rate bound and 1.5× is visually indistinguishable here.
+  const dpr = Math.min(renderer.getPixelRatio ? renderer.getPixelRatio() : 1, 1.5);
   if (composer.setPixelRatio) composer.setPixelRatio(dpr);
   composer.setSize(window.innerWidth, window.innerHeight);
   if (fxaaPass && fxaaPass.material && fxaaPass.material.uniforms.resolution) {
@@ -578,23 +648,40 @@ function samplePath(s) {
   return { x: lf('x'), y: lf('y'), z: lf('z'), hx: lf('hx'), hz: lf('hz'),
            nx: lf('nx'), nz: lf('nz'), head: lf('head'), bank: lf('bank') };
 }
-// nearest centerline point — distance, elevation, arc-length, tangent, signed lateral
+// nearest centerline point — distance, elevation, arc-length, tangent, signed lateral.
+// Projects onto the nearest *segment* (not just the nearest node) so terrain height
+// interpolates exactly like samplePath — otherwise the ±PATH_DS/2 node-snap error lets
+// terrain poke through the interpolated road ribbon on slopes/curves.
 function nearestPathInfo(x, z) {
   const n = PATH.nodes; let best = Infinity, bi = 0;
   for (let i = 0; i < n.length; i += 1) {
     const dx = x - n[i].x, dz = z - n[i].z, d2 = dx * dx + dz * dz;
     if (d2 < best) { best = d2; bi = i; }
   }
-  const a = n[bi];
-  const lateral = (x - a.x) * a.nx + (z - a.z) * a.nz;
-  return { d: Math.sqrt(best), y: a.y, s: a.s, hx: a.hx, hz: a.hz, lateral };
+  const proj = (a, b) => {
+    const abx = b.x - a.x, abz = b.z - a.z, L2 = abx * abx + abz * abz || 1e-9;
+    let t = ((x - a.x) * abx + (z - a.z) * abz) / L2;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    const px = a.x + abx * t, pz = a.z + abz * t;
+    const dx = x - px, dz = z - pz;
+    return { d2: dx * dx + dz * dz, t, a, b };
+  };
+  let sol = null;
+  if (bi > 0) sol = proj(n[bi - 1], n[bi]);
+  if (bi < n.length - 1) { const c = proj(n[bi], n[bi + 1]); if (!sol || c.d2 < sol.d2) sol = c; }
+  if (!sol) { const a = n[bi]; return { d: Math.sqrt(best), y: a.y, s: a.s, hx: a.hx, hz: a.hz, nx: a.nx, nz: a.nz, lateral: (x - a.x) * a.nx + (z - a.z) * a.nz }; }
+  const lf = (k) => sol.a[k] + (sol.b[k] - sol.a[k]) * sol.t;
+  const nx = lf('nx'), nz = lf('nz');
+  const lateral = (x - lf('x')) * nx + (z - lf('z')) * nz;
+  return { d: Math.sqrt(sol.d2), y: lf('y'), s: lf('s'), hx: lf('hx'), hz: lf('hz'), nx, nz, lateral };
 }
 // terrain height: road elevation inside the corridor, blending up into hills outside
 function heightAt(x, z) {
   const info = nearestPathInfo(x, z);
   const corridor = ROAD_WIDTH / 2 + 3, blend = 24;
   let k = info.d <= corridor ? 0 : (info.d >= corridor + blend ? 1 : (info.d - corridor) / blend);
-  return info.y + bumpAt(x, z) * k;
+  // trench the corridor 0.18 m below the road so the ribbon always covers terrain
+  return info.y - 0.18 * (1 - k) + bumpAt(x, z) * k;
 }
 // O(1) ground height for a point whose centerline elevation (yc) and perpendicular
 // lateral distance are already known — e.g. pooled scenery placed at a fixed offset.
@@ -602,7 +689,7 @@ function heightAt(x, z) {
 function heightFromPath(yc, lateralDist, x, z) {
   const corridor = ROAD_WIDTH / 2 + 3, blend = 24;
   const k = lateralDist <= corridor ? 0 : (lateralDist >= corridor + blend ? 1 : (lateralDist - corridor) / blend);
-  return yc + bumpAt(x, z) * k;
+  return yc - 0.18 * (1 - k) + bumpAt(x, z) * k;
 }
 
 function initThree() {
@@ -660,12 +747,14 @@ function onResize() {
 // ---------------------------------------------------------------------------
 // Gradient sky dome (zenith -> horizon), follows the camera
 // ---------------------------------------------------------------------------
-let skyDome = null;
+let skyDome = null, cloudGroup = null;
 function buildSky(S) {
-  if (skyDome) { scene.remove(skyDome); skyDome = null; }
-  const top = new THREE.Color(S.sky).offsetHSL(0, 0.04, 0.08);    // clearer blue overhead
-  const horizon = new THREE.Color(S.accent).offsetHSL(0, -0.06, 0.18); // soft warm band
-  const haze = new THREE.Color(S.fog);                            // matches fog at the rim
+  if (skyDome) { scene.remove(skyDome); skyDome = null; cloudGroup = null; }
+  // A driving camera sits near the horizon, so the blue must ramp in FAST above a thin
+  // haze rim — otherwise all we ever see is a white band. Zenith is a rich deep blue.
+  const top = new THREE.Color(S.sky).offsetHSL(0, 0.18, -0.06);   // deep clear blue overhead
+  const horizon = new THREE.Color(S.sky).offsetHSL(0, 0.06, 0.10); // light blue just above the rim
+  const haze = new THREE.Color(S.fog).lerp(new THREE.Color(S.sky), 0.35); // rim: fog tinted toward sky
   const R = 640;
   const geo = new THREE.SphereGeometry(R, 28, 18);
   const pos = geo.attributes.position;
@@ -673,14 +762,65 @@ function buildSky(S) {
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const h = Math.max(0, pos.getY(i)) / R;            // 0 horizon → 1 zenith
-    if (h < 0.18) c.copy(haze).lerp(horizon, h / 0.18);            // hazy warm horizon
-    else c.copy(horizon).lerp(top, Math.pow((h - 0.18) / 0.82, 0.7)); // up to blue
+    if (h < 0.06) c.copy(haze).lerp(horizon, h / 0.06);            // thin haze rim
+    else c.copy(horizon).lerp(top, Math.pow((h - 0.06) / 0.94, 0.55)); // quick ramp to deep blue
     colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   const mat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false });
   skyDome = new THREE.Mesh(geo, mat);
   scene.add(skyDome);
+  buildSkyDecor(S, R);
+}
+
+// Sun sprite (+ soft halo) and drifting low-poly clouds — parented to the sky dome so they
+// ride with the camera and are disposed when the dome is rebuilt. Deterministic (index-
+// derived, no Math.random) so cosmetics never perturb the shared gameplay RNG sequence.
+function buildSkyDecor(S, R) {
+  const overcast = selectedSeason === 'monsoon';
+  // sun: placed at a modest elevation (~28°) so it's actually in a driving camera's view,
+  // not straight overhead. Bright core (> bloom threshold → natural glow) + soft halo.
+  if (!overcast) {
+    const dir = new THREE.Vector3(0.55, 0.5, 0.45).normalize().multiplyScalar(R * 0.9);
+    const sunTex = makeDotTexture();
+    // small disc — bloom supplies the glow, so keep the sprites modest or they whiteout.
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: sunTex, color: new THREE.Color(S.sun),
+      transparent: true, opacity: 0.22, depthWrite: false, fog: false }));
+    halo.scale.setScalar(85); halo.position.copy(dir);
+    skyDome.add(halo);
+    const core = new THREE.Sprite(new THREE.SpriteMaterial({ map: sunTex, color: new THREE.Color(S.sun),
+      transparent: true, opacity: 0.9, depthWrite: false, fog: false }));
+    core.scale.setScalar(34); core.position.copy(dir);
+    skyDome.add(core);
+  }
+  // clouds: N index-placed clusters of a few flat-shaded icosahedra, kept LOW (just above
+  // the horizon) so they're visible from the road, not lost overhead.
+  const q = Settings.quality;
+  if (q === 'low') return;
+  const N = overcast ? 10 : (selectedSeason === 'desert' ? 3 : 7);
+  const cloudCol = overcast ? 0xb8bfc7 : 0xffffff;
+  cloudGroup = new THREE.Group();
+  // MeshBasic (unlit) so clouds stay flat white — Lambert gave them dark undersides that
+  // read as floating rocks. Faceted icosahedra still give a soft low-poly silhouette.
+  const cmat = new THREE.MeshBasicMaterial({ color: cloudCol, fog: false, transparent: true, opacity: overcast ? 0.9 : 0.8, depthWrite: false });
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2 + i * 1.7;             // spread + irregular
+    const hf = 0.42 + ((i * 7) % 5) / 5 * 0.2;             // 0.42–0.62 dome height
+    const rad = R * 0.86;
+    const cx = Math.sin(a) * rad, cy = R * hf, cz = Math.cos(a) * rad;
+    const cluster = new THREE.Group();
+    const puffs = 3 + (i % 3);
+    for (let j = 0; j < puffs; j++) {
+      const pr = 12 + ((i * 3 + j * 5) % 7) * 3;           // small puffs (~12–30)
+      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(pr, 0), cmat);
+      puff.position.set((j - puffs / 2) * pr * 1.0, ((j % 2) - 0.5) * pr * 0.35, ((i + j) % 3 - 1) * pr * 0.5);
+      puff.scale.y = 0.55;
+      cluster.add(puff);
+    }
+    cluster.position.set(cx, cy, cz);
+    cloudGroup.add(cluster);
+  }
+  skyDome.add(cloudGroup);
 }
 
 // ---------------------------------------------------------------------------
@@ -701,9 +841,25 @@ function flatPalette(S) {
   });
 }
 
+// Cel palette: ACES tone-mapping desaturates toon bands, so pre-boost saturation and pull
+// fog off pure white — otherwise summer reads as washed grey-mint. Lighter touch than flat
+// (toon banding is already contrasty). Returns a copy; physics/audio read untouched SEASONS.
+function celPalette(S) {
+  const bump = (hex, ds, dl) => new THREE.Color(hex).offsetHSL(0, ds, dl).getHex();
+  return Object.assign({}, S, {
+    ground:     bump(S.ground, 0.14, -0.02),
+    groundEdge: bump(S.groundEdge, 0.12, -0.02),
+    treeColor:  bump(S.treeColor, 0.12, -0.02),
+    fog:        bump(S.fog, 0.10, -0.06),        // less white-out in the midground
+    fogDensity: S.fogDensity * 0.8,
+    sky:        bump(S.sky, 0.12, 0.02),
+    accent:     bump(S.accent, 0.12, 0.0)
+  });
+}
+
 function buildWorld() {
   const flat = isFlat();
-  const S = flat ? flatPalette(SEASONS[selectedSeason]) : SEASONS[selectedSeason];
+  const S = flat ? flatPalette(SEASONS[selectedSeason]) : celPalette(SEASONS[selectedSeason]);
 
   scene.background = new THREE.Color(S.sky);
   scene.fog = new THREE.FogExp2(S.fog, S.fogDensity);
@@ -723,9 +879,9 @@ function buildWorld() {
   } else {
     // Toon shading already supplies the banding, so total light must stay near 1.0 —
     // otherwise ambient+hemi+sun sum clips colours to white (the washed-out look).
-    sunLight.intensity = S.sunInt * 0.85;
-    ambLight.intensity = S.ambInt * 0.34;
-    hemiLight.intensity = (selectedSeason === 'monsoon') ? 0.28 : 0.36;
+    sunLight.intensity = S.sunInt * 0.95;        // crisper directional → sharper toon bands
+    ambLight.intensity = S.ambInt * 0.28;        // less flat fill
+    hemiLight.intensity = (selectedSeason === 'monsoon') ? 0.28 : 0.34;
   }
 
   // --- Procedural terrain grid (follows car) + distant hill ring ---
@@ -742,9 +898,11 @@ function buildWorld() {
   // --- Scenery pool (trees / cacti / rocks) ---
   buildScenery(S);
 
-  // --- Living actors (animals + pedestrians) ---
+  // --- Living actors (animals + pedestrians) + oncoming traffic ---
   buildActors();
+  buildTraffic();
   buildBlood();
+  buildFinishGate();
 
   // --- Mission interactables ---
   buildInteractables();
@@ -758,26 +916,40 @@ function buildWorld() {
 }
 
 // Displaced terrain grid centred on the car + a distant hill ring for the horizon.
-const TGRID = 64, TCELL = 8, TSPAN = TGRID * TCELL;
+// TSPAN/snap cadence stay fixed; segment count scales with quality so high quality gets
+// a finer mesh (4 m cells) that hugs the road corridor without poke-through.
+const TSPAN = 512, TSNAP = 8;
+let terrainSeg = 64;
 let terrainMesh = null, hillRing = null, terrainSnap = null;
 
 function buildTerrain(S) {
-  const geo = new THREE.PlaneGeometry(TSPAN, TSPAN, TGRID, TGRID);
+  terrainSeg = Settings.quality === 'high' ? 128 : (Settings.quality === 'low' ? 48 : 64);
+  const geo = new THREE.PlaneGeometry(TSPAN, TSPAN, terrainSeg, terrainSeg);
   geo.rotateX(-Math.PI / 2);
   terrainMesh = new THREE.Mesh(geo, MAT.land(S.ground));
   terrainMesh.receiveShadow = true;
   terrainMesh.frustumCulled = false;
   terrainGroup.add(terrainMesh);
 
-  // distant hill ring (rides with the camera; fog softens it into a horizon)
+  // distant hill ring (rides with the camera; fog softens it into a horizon).
+  // Flattened, sunk, and colour-lerped toward the fog so overlapping domes read as soft
+  // ridgelines fading into haze — not the glassy bubbles they were as tall, evenly-spaced,
+  // full-saturation hemispheres. Clustered (6 groups of 3) so silhouettes overlap.
   hillRing = new THREE.Group();
-  const hillMat = MAT.land(new THREE.Color(S.groundEdge).offsetHSL(0, -0.02, -0.04).getHex());
+  const hillHex = new THREE.Color(S.groundEdge).lerp(new THREE.Color(S.fog), 0.45).getHex();
+  const hillMat = MAT.land(hillHex);
+  // 18 domes in 6 clusters of 3 (angle/distance derived from the index so silhouettes
+  // overlap into ridgelines). Exactly 2 Math.random() draws per dome, in the original
+  // order (radius, then height) — cosmetic count must not perturb the shared gameplay RNG.
   for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2;
-    const r = 24 + Math.random() * 30;
+    const cluster = Math.floor(i / 3), j = i % 3;
+    const a = (cluster / 6) * Math.PI * 2 + (j - 1) * 0.22;
+    const r = 30 + Math.random() * 34;
+    const sy = Math.random();
     const dome = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), hillMat);
-    dome.position.set(Math.sin(a) * 300, -6, Math.cos(a) * 300);
-    dome.scale.y = 0.5 + Math.random() * 0.5;
+    const dist = 290 + (j - 1) * 16;
+    dome.position.set(Math.sin(a) * dist, -10, Math.cos(a) * dist);
+    dome.scale.y = 0.18 + sy * 0.17;   // low ridge, only the crest clears the fog line
     hillRing.add(dome);
   }
   terrainGroup.add(hillRing);
@@ -789,8 +961,8 @@ function buildTerrain(S) {
 function updateTerrain(force) {
   if (!terrainMesh) return;
   const v = vehicleGroup ? vehicleGroup.position : { x: 0, y: 0, z: 0 };
-  const cx = Math.round(v.x / TCELL) * TCELL;
-  const cz = Math.round(v.z / TCELL) * TCELL;
+  const cx = Math.round(v.x / TSNAP) * TSNAP;
+  const cz = Math.round(v.z / TSNAP) * TSNAP;
   if (hillRing) hillRing.position.set(v.x, 0, v.z);
   if (!force && terrainSnap && terrainSnap.x === cx && terrainSnap.z === cz) return;
   terrainSnap = { x: cx, z: cz };
@@ -1013,14 +1185,21 @@ function buildScenery(S) {
   recipe.forEach((kind, i) => {
     const mesh = (kind === 'tree') ? makeSceneryObject(S) : makeScenicProp(kind, S);
     scene.add(mesh);
-    const side = (i % 2 === 0) ? 1 : -1;
+    // On-road obstacles pick their blocked side by arc-length BAND (not index parity), so the
+    // blocked lane stays consistent for a ~90 m stretch — the opposite lane is a reliably clear
+    // path, instead of the side flipping every object and forcing frantic weaving. sBand is the
+    // random-free part of the arc-length (the ±6 m jitter below is added later, RNG order intact).
+    const sBand = (i / N) * SCENERY_SPAN;
+    const onRoadOb = kind === 'barricade' || kind === 'haybale' || kind === 'crate' || kind === 'barrel' || kind === 'ramp';
+    const side = onRoadOb ? ((Math.floor(sBand / 90) % 2 === 0) ? 1 : -1) : ((i % 2 === 0) ? 1 : -1);
     let off;
     if (kind === 'fence') off = ROAD_WIDTH / 2 + 1.6 + Math.random() * 1.2;
     else if (kind === 'sign') off = ROAD_WIDTH / 2 + 2.5 + Math.random() * 1.5;
-    // on-road obstacles sit in ONE lane (side ±1 picks L/R) so the other lane is clear to dodge
-    else if (kind === 'barricade') off = ROAD_WIDTH / 4 + (Math.random() - 0.5) * 0.6;
-    else if (kind === 'haybale' || kind === 'crate') off = ROAD_WIDTH / 4 + (Math.random() - 0.5) * 1.3;
-    else if (kind === 'barrel') off = ROAD_WIDTH / 4 + (Math.random() - 0.5) * 1.3;
+    // on-road obstacles sit in ONE lane, biased OUTWARD (never toward centre) so the opposite
+    // lane plus the centreline always leave a clear corridor to drive through.
+    else if (kind === 'barricade') off = ROAD_WIDTH / 4 + 0.4 + Math.random() * 0.5;
+    else if (kind === 'haybale' || kind === 'crate') off = ROAD_WIDTH / 4 + 0.6 + Math.random() * 1.0;
+    else if (kind === 'barrel') off = ROAD_WIDTH / 4 + 0.6 + Math.random() * 1.0;
     else if (kind === 'mailbox') off = ROAD_WIDTH / 2 + 1.4 + Math.random() * 1.2;
     else if (kind === 'bush') off = ROAD_WIDTH / 2 + 2 + Math.random() * 30;
     else if (kind === 'bridge') off = 0;               // overpass: spans the road
@@ -1030,7 +1209,7 @@ function buildScenery(S) {
     else if (kind === 'stall') off = ROAD_WIDTH / 2 + 2.2 + Math.random() * 2.5;       // right on the verge
     else if (kind === 'market') off = ROAD_WIDTH / 2 + 7 + Math.random() * 6;          // cluster set back a touch
     else if (kind === 'fuelstation') off = ROAD_WIDTH / 2 + 8 + Math.random() * 8;
-    else if (kind === 'ramp') off = ROAD_WIDTH / 4 + (Math.random() - 0.5) * 1.0;       // in one lane
+    else if (kind === 'ramp') off = ROAD_WIDTH / 4 + 0.4 + Math.random() * 0.8;          // one lane, outward
     else if (kind === 'oil' || kind === 'puddle' || kind === 'mud') off = (Math.random() - 0.5) * (ROAD_WIDTH - 3); // anywhere across the road
     else if (kind === 'lake') off = 38 + Math.random() * 45;
     else if (kind === 'field') off = 26 + Math.random() * 55;
@@ -1926,6 +2105,108 @@ function makePerson() {
   return g;
 }
 
+// --- Oncoming traffic ---------------------------------------------------------
+// Pooled low-poly cars driving toward the player in the left lane. Dodge them (near-miss =
+// coins) or crash (condition hit). Excluded from Time Trial/Practice to keep those clean.
+// Placement/colours use a dedicated PRNG (not Math.random) so traffic never perturbs the
+// procedural-scenery RNG (and the deterministic harness).
+const TRAFFIC_COLORS = [0xd94f4f, 0x4f7fd9, 0xe0b23a, 0x5fae6a, 0x9a5fd0, 0xd97f3a, 0xdfe4ea];
+let trafficGroup = null, trafficPool = [], trafficEnabled = true;
+let _trSeed = 0x2c9e1f;
+function trRand() { _trSeed ^= _trSeed << 13; _trSeed ^= _trSeed >>> 17; _trSeed ^= _trSeed << 5; _trSeed >>>= 0; return _trSeed / 4294967296; }
+function makeTrafficCar(color) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(chamferBox(1.9, 0.7, 4.0, 0.18, 0.04), MAT.paint(color));
+  body.position.y = 0.62; body.castShadow = true; g.add(body);
+  const cabin = new THREE.Mesh(chamferBox(1.55, 0.55, 2.0, 0.16, 0.04), MAT.glass());
+  cabin.position.set(0, 1.15, -0.15); g.add(cabin);
+  const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.32, 12);
+  [[-0.95, 1.25], [0.95, 1.25], [-0.95, -1.25], [0.95, -1.25]].forEach(([x, z]) => {
+    const w = new THREE.Mesh(wheelGeo, MAT.tire());
+    w.rotation.z = Math.PI / 2; w.position.set(x, 0.4, z); g.add(w);
+  });
+  [-0.6, 0.6].forEach(x => { const l = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), MAT.light(0xfff3c0)); l.position.set(x, 0.7, -2.02); g.add(l); });
+  return g;
+}
+function buildTraffic() {
+  if (trafficGroup) scene.remove(trafficGroup);
+  trafficGroup = new THREE.Group(); scene.add(trafficGroup); trafficPool = [];
+  if (!trafficEnabled || State.mode === 'timetrial' || State.mode === 'practice') return;
+  const q = Settings.quality;
+  const N = q === 'low' ? 0 : (q === 'high' ? 5 : 3);
+  if (!N) return;
+  _trSeed = 0x2c9e1f;
+  for (let i = 0; i < N; i++) {
+    const mesh = makeTrafficCar(TRAFFIC_COLORS[i % TRAFFIC_COLORS.length]);
+    trafficGroup.add(mesh);
+    trafficPool.push({ mesh, s: 90 + i * (SCENERY_SPAN / N) + trRand() * 40, speed: 15 + trRand() * 5, credited: false });
+  }
+}
+function updateTraffic(dt) {
+  if (!trafficPool.length) return;
+  // Oncoming sits near the LEFT edge, so a centred driver passes safely — only straying into
+  // the oncoming lane risks a near-miss (reward) or crash (penalty). Keeps autodrive clean.
+  const lat = -(ROAD_WIDTH / 2 - 1.6);
+  for (let i = 0; i < trafficPool.length; i++) {
+    const o = trafficPool[i];
+    o.s -= o.speed * dt;                                 // travels toward the player
+    if (o.s < State.s - 30) { o.s = State.s + SCENERY_SPAN * (0.5 + trRand() * 0.5); o.credited = false; o.speed = 15 + trRand() * 5; }
+    const sp = samplePath(o.s);
+    const wx = sp.x + sp.nx * lat, wz = sp.z + sp.nz * lat;
+    o.mesh.position.set(wx, sp.y, wz);
+    o.mesh.rotation.y = Math.atan2(-sp.hx, -sp.hz);      // face the way it travels (toward player)
+    o.wx = wx; o.wz = wz;
+    // only interact when the player is moving AND has drifted toward the oncoming lane — a
+    // driver holding the centre/right lane (or sitting still) passes safely.
+    const pLat = State.lateral || 0;
+    if (pLat > -1.0 || Math.abs(State.speed) < 4) continue;
+    const dx = State.carX - wx, dz = State.carZ - wz, d2 = dx * dx + dz * dz;
+    if (d2 < 9) {                                        // ~3 m: collision
+      const d = Math.sqrt(d2) || 0.01, push = 3 - d;
+      State.carX += (dx / d) * push; State.carZ += (dz / d) * push;
+      State.speed *= 0.5; shakeCamera(0.4, 'roll');
+      if (typeof playSmash === 'function') playSmash('rock');
+      if (State.mode === 'challenge') damageVehicle(10);
+      o.credited = true;
+    } else if (!o.credited && d2 < 13 && (Math.abs(State.speed) + o.speed) > 28) {   // ~3.6 m near-miss at speed
+      o.credited = true; addCoins(25); State.nearMisses++;
+      if (actorMsgCool <= 0) { showToast('🚗 Overtake!', '+25 — near miss'); actorMsgCool = 2.2; }
+    }
+  }
+}
+
+// Time-Trial finish gate — a visible checkered arch at the finish arc-length, so there's a
+// real thing to race toward (the minimap already plots it; now the world shows it too).
+let finishGate = null;
+function buildFinishGate() {
+  if (finishGate) { scene.remove(finishGate); finishGate = null; }
+  if (State.mode !== 'timetrial' || typeof TT_DIST === 'undefined') return;
+  const sp = samplePath(TT_DIST);
+  const g = new THREE.Group();
+  const hw = ROAD_WIDTH / 2 + 1.2, postH = 6;
+  const postGeo = new THREE.BoxGeometry(0.6, postH, 0.6);
+  [-1, 1].forEach(side => {
+    const p = new THREE.Mesh(postGeo, MAT.paint(0xdadfe6));
+    p.position.set(sp.x + sp.nx * hw * side, sp.y + postH / 2, sp.z + sp.nz * hw * side);
+    p.castShadow = true; g.add(p);
+  });
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(hw * 2, 1.1, 0.4), makeCheckerMat());
+  beam.position.set(sp.x, sp.y + postH, sp.z);
+  beam.rotation.y = Math.atan2(sp.nx, sp.nz);
+  g.add(beam);
+  const label = makeLabelSprite('🏁 FINISH');
+  if (label) { label.position.set(sp.x, sp.y + postH + 1.4, sp.z); label.scale.set(6, 1.5, 1); g.add(label); }
+  finishGate = g; scene.add(g);
+}
+function makeCheckerMat() {
+  if (typeof document === 'undefined') return MAT.paint(0xffffff);
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  if (g.fillRect) { for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { g.fillStyle = ((x + y) % 2) ? '#1b2027' : '#f2f4f7'; g.fillRect(x * 8, y * 8, 8, 8); } }
+  const tex = new THREE.CanvasTexture(c);
+  return new THREE.MeshBasicMaterial({ map: tex });
+}
+
 function buildActors() {
   if (actorGroup) scene.remove(actorGroup);
   actorGroup = new THREE.Group();
@@ -1958,31 +2239,61 @@ function buildActors() {
   }
 }
 
-// Stylized low-poly hit burst (red particles) — game-style impact VFX, not realistic.
-// One pooled Points cloud; spawnBlood seeds a ring of particles with outward+up velocity.
-let bloodSys = null, bloodData = null;
-const BLOOD_MAX = 160;
+// Stylized impact burst — round soft particles (a radial-gradient sprite, not raw square
+// points). Per-particle colour via vertexColors: red only when Settings.gore is on, else a
+// white/pale "poof" so pedestrian hits read as a cartoon puff, not gore. Also reused as the
+// off-road dust kick and the unlock-celebration confetti.
+let bloodSys = null, bloodData = null, dotTex = null;
+const BLOOD_MAX = 220;
+// Dedicated PRNG for particle VFX so cosmetic bursts never draw from Math.random — keeps
+// physics/procedural placement (and the deterministic test harness) independent of VFX.
+let _vfxSeed = 0x1a2b3c4d >>> 0;
+function vfxRand() { _vfxSeed ^= _vfxSeed << 13; _vfxSeed ^= _vfxSeed >>> 17; _vfxSeed ^= _vfxSeed << 5; _vfxSeed >>>= 0; return _vfxSeed / 4294967296; }
+function makeDotTexture() {
+  if (dotTex) return dotTex;
+  const c = document.createElement('canvas'); c.width = c.height = 32;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.6, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad; g.beginPath(); g.arc(16, 16, 16, 0, Math.PI * 2); g.fill();
+  dotTex = new THREE.CanvasTexture(c);
+  return dotTex;
+}
 function buildBlood() {
   if (bloodSys) { scene.remove(bloodSys); bloodSys = null; }
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(BLOOD_MAX * 3);
+  const col = new Float32Array(BLOOD_MAX * 3);
   for (let i = 0; i < BLOOD_MAX; i++) pos[i * 3 + 1] = -1000;   // park offscreen
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  const mat = new THREE.PointsMaterial({ color: 0xb31218, size: 0.55, transparent: true, opacity: 0.95, depthWrite: false });
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const mat = new THREE.PointsMaterial({ size: 0.6, map: makeDotTexture(), vertexColors: true,
+    transparent: true, opacity: 0.95, depthWrite: false, alphaTest: 0.04, sizeAttenuation: true });
   bloodSys = new THREE.Points(geo, mat); bloodSys.frustumCulled = false; scene.add(bloodSys);
   bloodData = { vx: new Float32Array(BLOOD_MAX), vy: new Float32Array(BLOOD_MAX), vz: new Float32Array(BLOOD_MAX), life: new Float32Array(BLOOD_MAX), head: 0 };
 }
-function spawnBlood(x, y, z, n) {
+// style: 'red' (gore), 'poof' (white), 'dust' (tan), 'confetti' (multi). rgb overrides.
+function spawnBlood(x, y, z, n, style) {
   if (!bloodData) return;
   const pos = bloodSys.geometry.attributes.position.array;
+  const col = bloodSys.geometry.attributes.color.array;
   for (let k = 0; k < (n || 14); k++) {
     const i = bloodData.head; bloodData.head = (bloodData.head + 1) % BLOOD_MAX;
     pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
-    const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 5.5;
-    bloodData.vx[i] = Math.cos(a) * sp; bloodData.vy[i] = 3 + Math.random() * 4.5; bloodData.vz[i] = Math.sin(a) * sp;
-    bloodData.life[i] = 0.6 + Math.random() * 0.5;
+    const a = vfxRand() * Math.PI * 2, sp = 2 + vfxRand() * 5.5;
+    bloodData.vx[i] = Math.cos(a) * sp; bloodData.vy[i] = 3 + vfxRand() * 4.5; bloodData.vz[i] = Math.sin(a) * sp;
+    bloodData.life[i] = 0.6 + vfxRand() * 0.5;
+    let r, gc, b;
+    if (style === 'red')            { r = 0.70 + vfxRand() * 0.25; gc = 0.06; b = 0.09; }
+    else if (style === 'dust')      { r = 0.62; gc = 0.56; b = 0.44; bloodData.vy[i] *= 0.45; }
+    else if (style === 'confetti')  { const h = vfxRand(); const cc = new THREE.Color().setHSL(h, 0.85, 0.6); r = cc.r; gc = cc.g; b = cc.b; bloodData.vy[i] += 3; }
+    else                            { r = 1; gc = 1; b = 1; }   // 'poof'
+    col[i * 3] = r; col[i * 3 + 1] = gc; col[i * 3 + 2] = b;
   }
   bloodSys.geometry.attributes.position.needsUpdate = true;
+  bloodSys.geometry.attributes.color.needsUpdate = true;
 }
 function updateBlood(dt) {
   if (!bloodData) return;
@@ -2047,7 +2358,7 @@ function updateActors(dt) {
         o.lat += dir * o.crossSpeed * dt;
         // near-miss reward: bolting across, close in front, but you didn't clobber it
         if (!o.credited && Math.abs(o.lat) < ROAD_WIDTH / 2 + 1 && distCar > o.cr + CAR_R && distCar < 5.5 && Math.abs(State.speed) > 11) {
-          o.credited = true; addCoins(15);
+          o.credited = true; addCoins(15); State.nearMisses++;
           if (actorMsgCool <= 0) { showToast('🦌 Close one!', '+15 — near miss'); actorMsgCool = 2.2; }
         }
         if ((dir > 0 && o.lat >= o.target) || (dir < 0 && o.lat <= o.target)) {
@@ -2068,14 +2379,14 @@ function updateActors(dt) {
     const wx = sp.x + sp.nx * o.lat, wz = sp.z + sp.nz * o.lat;
     const wy = heightFromPath(sp.y, Math.abs(o.lat), wx, wz);
     o.wx = wx; o.wz = wz; o.wy = wy;
-    // contact: at speed the car ploughs through — the figure crumples with a red hit
-    // burst (stylized low-poly impact VFX); a crawl just shoves it aside.
+    // contact: at speed the car ploughs through — the figure crumples with an impact
+    // burst (red only if gore is enabled, else a stylized white poof); a crawl shoves aside.
     if (o.cr && !o.broken) {
       const dd = dxC * dxC + dzC * dzC, minD = o.cr + CAR_R;
       if (dd < minD * minD && dd > 1e-4) {
         if (Math.abs(State.speed) > 7) {
           o.broken = true; o.breakT = 0;
-          spawnBlood(wx, wy + (o.isAnimal ? 0.6 : 1.0), wz, o.isAnimal ? 18 : 14);
+          spawnBlood(wx, wy + (o.isAnimal ? 0.6 : 1.0), wz, o.isAnimal ? 18 : 14, Settings.gore ? 'red' : 'poof');
           State.speed *= 0.9; shakeCamera(0.3, 'roll');
           if (typeof playSmash === 'function') playSmash('bush');
         } else {
@@ -2114,8 +2425,10 @@ function updateActors(dt) {
 const CAR_R = 1.4;
 const SMASH_MS = 50 / 3.6;     // 50 km/h
 let smashCooldown = 0;
+let dmgCool = 0;               // debounce condition damage so a wall-scrape doesn't drain instantly
 function resolveCollisions(dt) {
   if (smashCooldown > 0) smashCooldown -= dt;
+  if (dmgCool > 0) dmgCool -= dt;
   const fast = Math.abs(State.speed) > SMASH_MS;
   let bumped = false;
   for (let i = 0; i < sceneryPool.length; i++) {
@@ -2129,14 +2442,21 @@ function resolveCollisions(dt) {
         o.broken = true; o.breakT = 0;          // smash through it
         State.speed *= 0.92;
         addCoins(10);                            // reward for demolition
+        State.smashCount++;
         if (smashCooldown <= 0) { playSmash(o.kind); shakeCamera(0.35, 'roll'); smashCooldown = 0.12; }
       } else {
-        const d = Math.sqrt(d2);                 // soft push-out
+        const preHit = Math.abs(State.speed);
+        const d = Math.sqrt(d2);                 // soft push-out (immovable: rock/building/rail)
         const push = minD - d;
         State.carX += (dx / d) * push;
         State.carZ += (dz / d) * push;
         State.speed *= 0.86;
         bumped = true;
+        // Challenge stakes: slamming an immovable object at speed dents the vehicle.
+        if (State.mode === 'challenge' && preHit > 9 && dmgCool <= 0) {
+          dmgCool = 0.8;   // debounce so continuous scraping drains gradually, not instantly
+          damageVehicle(5 + Math.min(7, (preHit - 9) * 0.6));
+        }
       }
     }
   }
@@ -2175,6 +2495,20 @@ function resolveCollisions(dt) {
 function update(dt) {
   const V = VEHICLES[selectedVehicle];
   const maxMs = V.maxSpeed / 3.6;
+
+  // 3-2-1-GO start: while counting, skip all physics (car sits still) and hold the clock at
+  // zero, then flash "GO!". Keys are left untouched, so a throttle held through the countdown
+  // launches cleanly at GO. Only challenge/time-trial arm it (countdown stays 0 otherwise).
+  if (State.countdown > -0.9) {
+    State.countdown -= dt;
+    showCountdown(State.countdown);
+    if (State.countdown > 0) {
+      State.runStart = clock.elapsedTime;   // timer/ghost start from GO, not from now
+      if (vehicleGroup) updateCamera(dt, 0);
+      updateHUD();
+      return;
+    }
+  }
 
   // --- autodrive: hands-off cruising (Zen Drive). User input overrides it. ---
   const userThrottle = keys.up || keys.down || keys.brake;
@@ -2282,12 +2616,23 @@ function update(dt) {
 
   const proj = nearestPathInfo(State.carX, State.carZ);
   State.s = proj.s;
+  State.lateral = proj.lateral;   // signed offset from centerline (negative = oncoming side)
   pathMaintain(State.s);
   State.offRoad = proj.d > ROAD_WIDTH / 2;
   if (State.offRoad && absSpeed > 5) {
     const terrainDrag = selectedSeason === 'winter' ? 0.22 : (selectedSeason === 'desert' ? 0.2 : 0.14);
     State.speed *= (1 - dt * terrainDrag);
     if (absSpeed > 14) shakeCamera(0.05);
+    // dust kick-up off the rear wheels sells the speed / surface change
+    if (absSpeed > 8.3 && Settings.quality !== 'low' && typeof spawnBlood === 'function') {
+      State._dustCool = (State._dustCool || 0) - dt;
+      if (State._dustCool <= 0) {
+        State._dustCool = 0.04;
+        const rx = State.carX - Math.sin(State.heading) * (V.len + 0.6);
+        const rz = State.carZ - Math.cos(State.heading) * (V.len + 0.6);
+        spawnBlood(rx, vehicleGroup.position.y + 0.12, rz, 1, 'dust');
+      }
+    }
   }
 
   // --- jump / vertical physics ---
@@ -2326,6 +2671,20 @@ function update(dt) {
     }
     // reverse distance — now a longer 40 m
     if (State.speed < -0.2) { State.reverseDist += -State.speed * dt; if (State.reverseDist >= 40) Missions.complete('reverse'); }
+    // --- additional pooled-mission checks ---
+    if (kmh >= 150) Missions.complete('speed150');
+    if (kmh >= 100) { State.hold100 += dt; if (State.hold100 >= 6) Missions.complete('hold100'); } else State.hold100 = 0;
+    if (State.smashCount >= 5) Missions.complete('smash5');
+    if (State.smashCount >= 8) Missions.complete('smash8');
+    if (State.driftDist >= 150) Missions.complete('drift150');
+    if (State.nearMisses >= 3) Missions.complete('nearmiss3');
+    if (State.offRoad) State.offRoadDist += (kmh / 3.6) * dt;
+    if (State.offRoadDist >= 400) Missions.complete('offroad400');
+    if (State.distance >= 3000) Missions.complete('dist3k');
+    if (Progress.coins - (State._coinsStart || 0) >= 250) Missions.complete('coins250');
+    if (State.airborne && !State._wasAir) State.jumpCount++;
+    State._wasAir = State.airborne;
+    if (State.jumpCount >= 2) Missions.complete('bigair2');
   }
 
   // --- place the car, conforming to the ground slope, with sprung suspension ---
@@ -2374,6 +2733,7 @@ function update(dt) {
   updateBridges();
   updateScenery(dt);
   updateActors(dt);
+  updateTraffic(dt);
   updateBlood(dt);
   updateInteractables(dt);
   updateSplash(dt);
@@ -2400,30 +2760,103 @@ function updateCamera(dt, speedFactor) {
 
   camera.position.lerp(target, Math.min(1, dt * lerp));
   if (camShake > 0.001) {
-    camera.position.x += (Math.random() - 0.5) * camShake;
-    camera.position.y += (Math.random() - 0.5) * camShake * 0.6;
+    camera.position.x += (vfxRand() - 0.5) * camShake;   // vfxRand (not Math.random) so shake
+    camera.position.y += (vfxRand() - 0.5) * camShake * 0.6;  // never perturbs gameplay RNG
     camShake *= Math.max(0, 1 - dt * camShakeDecay);
   }
   // heavy hits also roll the horizon briefly, which reads more like an impact than jitter
   if (camShakeRoll > 0.0005) {
     camShakeRoll *= Math.max(0, 1 - dt * 3.5);
-    look.x += (Math.random() - 0.5) * camShakeRoll * 30;
+    look.x += (vfxRand() - 0.5) * camShakeRoll * 30;
   }
   camera.lookAt(look);
+
+  // FOV widens with speed → sense of velocity (eased; only touch the matrix when it moves)
+  const maxMsC = VEHICLES[selectedVehicle].maxSpeed / 3.6;
+  const targetFov = 62 + 12 * Math.min(1, Math.abs(State.speed) / maxMsC);
+  if (Math.abs(camera.fov - targetFov) > 0.08) {
+    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 2);
+    camera.updateProjectionMatrix();
+  }
 
   // sun/shadow + sky ride with the action
   sunLight.position.set(v.x + 60, 110, v.z + 40);
   sunLight.target.position.set(v.x, v.y, v.z);
   if (skyDome) skyDome.position.copy(camera.position);
+  if (cloudGroup) cloudGroup.rotation.y += 0.004 * dt;   // slow drift
 }
 
 // ---------------------------------------------------------------------------
 // HUD
 // ---------------------------------------------------------------------------
 let hudAccum = 0;
+// Radial speed-blur vignette that fades in above ~120 km/h — reads as velocity without a
+// shader pass. Built lazily in JS so it needs no HTML/CSS edits (carries to the extension
+// via the game.js copy). Pointer-events off so it never blocks input.
+let speedFxEl = null;
+function updateSpeedFX(kmh) {
+  if (!speedFxEl) {
+    const host = document.getElementById('game'); if (!host) return;
+    speedFxEl = document.createElement('div');
+    speedFxEl.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:5;opacity:0;' +
+      'transition:opacity .25s ease;background:radial-gradient(ellipse at center,' +
+      'rgba(255,255,255,0) 42%,rgba(255,255,255,0.10) 70%,rgba(255,255,255,0.28) 100%);';
+    host.appendChild(speedFxEl);
+  }
+  const t = Math.max(0, Math.min(1, (kmh - 120) / 90));   // 120→0, 210→1
+  speedFxEl.style.opacity = (t * 0.9).toFixed(3);
+}
+
+// 3-2-1-GO countdown overlay — built lazily in JS (no HTML/CSS deps).
+let cdEl = null, cdLast = '';
+function showCountdown(t) {
+  if (!cdEl) {
+    const host = document.getElementById('game'); if (!host) return;
+    cdEl = document.createElement('div');
+    cdEl.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;' +
+      'pointer-events:none;z-index:8;font:800 130px/1 system-ui,sans-serif;color:#fff;' +
+      'text-shadow:0 4px 24px rgba(0,0,0,.5);opacity:0;transition:opacity .15s;';
+    host.appendChild(cdEl);
+  }
+  let label;
+  if (t > 0) label = String(Math.ceil(t));
+  else label = 'GO!';
+  if (label !== cdLast) { cdEl.textContent = label; cdLast = label; }
+  cdEl.style.opacity = t > 0 ? '0.95' : (t > -0.8 ? '0.95' : '0');   // hold "GO!" ~0.8s then fade
+  if (t <= -0.8) { cdLast = ''; }
+}
+
+// Vehicle-condition bar (challenge only) — built lazily in JS, no HTML/CSS deps.
+let condWrap = null, condFill = null;
+function updateConditionHUD() {
+  const show = State.mode === 'challenge' && State.running;
+  if (!condWrap) {
+    const host = document.getElementById('game'); if (!host) return;
+    condWrap = document.createElement('div');
+    condWrap.style.cssText = 'position:absolute;left:20px;bottom:182px;width:150px;z-index:6;pointer-events:none;' +
+      'font:600 10px/1 system-ui,sans-serif;color:#e8eef5;text-shadow:0 1px 2px rgba(0,0,0,.5);';
+    condWrap.innerHTML = '<div style="letter-spacing:2px;text-transform:uppercase;opacity:.75;margin-bottom:4px">Condition</div>' +
+      '<div style="height:8px;border-radius:5px;background:rgba(0,0,0,.35);overflow:hidden">' +
+      '<div id="cond-fill" style="height:100%;width:100%;border-radius:5px;transition:width .2s,background .2s"></div></div>';
+    host.appendChild(condWrap);
+    condFill = condWrap.querySelector('#cond-fill');
+  }
+  condWrap.style.display = show ? 'block' : 'none';
+  if (show && condFill) {
+    const c = Math.max(0, Math.min(100, State.condition));
+    condFill.style.width = c + '%';
+    condFill.style.background = c > 55 ? 'linear-gradient(90deg,#7ee0a8,#aee0cc)'
+      : (c > 25 ? 'linear-gradient(90deg,#e8c65a,#f0d98a)' : 'linear-gradient(90deg,#e0645a,#f08a7a)');
+  }
+}
+
 function updateHUD() {
   hudAccum += 1;
-  document.getElementById('speed-val').textContent = Math.round(Math.abs(State.speed) * 3.6);
+  updateSpeedFX(Math.abs(State.speed) * 3.6);
+  const kmh = Math.abs(State.speed) * 3.6;
+  if (kmh > State.topSpeedRun) State.topSpeedRun = kmh;
+  updateConditionHUD();
+  document.getElementById('speed-val').textContent = Math.round(kmh);
   document.getElementById('dist-val').textContent = (State.distance / 1000).toFixed(2) + ' km';
   const best = Math.max(State.best, State.distance);
   document.getElementById('best-val').textContent = (best / 1000).toFixed(2) + ' km';
@@ -2473,6 +2906,17 @@ function updateMissionProgress() {
   setMissionProg('pond', State.pondTime / 1.1, Math.min(100, Math.round(State.pondTime / 1.1 * 100)) + '%');
   const cp = (window.__coneProg || '0/6').split('/');
   setMissionProg('cones', (parseInt(cp[0], 10) || 0) / (parseInt(cp[1], 10) || 6), window.__coneProg || '0/6');
+  // pooled missions
+  setMissionProg('hold100', State.hold100 / 6, Math.min(6, State.hold100).toFixed(1) + 's');
+  setMissionProg('smash5', State.smashCount / 5, Math.min(5, State.smashCount) + '/5');
+  setMissionProg('smash8', State.smashCount / 8, Math.min(8, State.smashCount) + '/8');
+  setMissionProg('drift150', State.driftDist / 150, Math.min(150, State.driftDist).toFixed(0) + 'm');
+  setMissionProg('nearmiss3', State.nearMisses / 3, Math.min(3, State.nearMisses) + '/3');
+  setMissionProg('offroad400', State.offRoadDist / 400, Math.min(400, State.offRoadDist).toFixed(0) + 'm');
+  setMissionProg('dist3k', State.distance / 3000, (State.distance / 1000).toFixed(1) + '/3km');
+  setMissionProg('bigair2', State.jumpCount / 2, Math.min(2, State.jumpCount) + '/2');
+  const earned = Math.max(0, Math.floor(Progress.coins - (State._coinsStart || 0)));
+  setMissionProg('coins250', earned / 250, Math.min(250, earned) + '/250');
 }
 
 let toastTimer = null;
@@ -2484,18 +2928,62 @@ function showToast(title, sub) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
+// Chip the vehicle's condition on a hard hit (challenge only). At 0 the run ends.
+function damageVehicle(amount) {
+  if (State.mode !== 'challenge' || !State.running) return;
+  State.condition = Math.max(0, State.condition - amount);
+  shakeCamera(0.22, 'roll');
+  if (State.condition <= 0) failRun();
+}
+
+// Extra run-summary stats injected into the win-overlay's .wstat row (idempotent, no HTML edit).
+function fillSummaryStats() {
+  const row = document.querySelector('#win-overlay .wstat');
+  if (!row) return;
+  const earned = Math.max(0, Math.floor(Progress.coins - (State._coinsStart || 0)));
+  const stats = [
+    ['sum-top', Math.round(State.topSpeedRun) + '', 'Top km/h'],
+    ['sum-near', State.nearMisses + '', 'Near misses'],
+    ['sum-smash', State.smashCount + '', 'Smashes'],
+    ['sum-coins', '+' + earned, 'Coins']
+  ];
+  stats.forEach(([id, val, label]) => {
+    let cell = document.getElementById(id);
+    if (!cell) {
+      cell = document.createElement('div');
+      cell.innerHTML = `<div class="v" id="${id}"></div><div class="k">${label}</div>`;
+      row.appendChild(cell);
+      cell = document.getElementById(id);
+    }
+    cell.textContent = val;
+  });
+}
+
+function showRunSummary(title, sub) {
+  const elapsed = clock.elapsedTime - State.runStart;
+  const mm = Math.floor(elapsed / 60), ss = Math.floor(elapsed % 60);
+  const tEl = document.getElementById('win-title'); if (tEl) tEl.innerHTML = title;
+  const sEl = document.getElementById('win-sub'); if (sEl) sEl.textContent = sub;
+  document.getElementById('win-time').textContent = mm + ':' + String(ss).padStart(2, '0');
+  document.getElementById('win-dist').textContent = (State.distance / 1000).toFixed(2) + ' km';
+  fillSummaryStats();
+  document.getElementById('win-overlay').classList.add('show');
+  clearRunHud();
+  if (Audio.engineGain && Audio.ctx) Audio.engineGain.gain.setTargetAtTime(0, Audio.ctx.currentTime, 0.3);
+}
+
 function winRun() {
   State.won = true;
   State.running = false;
   addCoins(150); saveProgress();              // completion bonus
-  const elapsed = clock.elapsedTime - State.runStart;
-  const mm = Math.floor(elapsed / 60), ss = Math.floor(elapsed % 60);
-  document.getElementById('win-time').textContent = mm + ':' + String(ss).padStart(2, '0');
-  document.getElementById('win-dist').textContent = (State.distance / 1000).toFixed(2) + ' km';
-  document.getElementById('win-overlay').classList.add('show');
-  clearRunHud();
-  if (Audio.engineGain && Audio.ctx) Audio.engineGain.gain.setTargetAtTime(0, Audio.ctx.currentTime, 0.3);
+  showRunSummary('🏁 <span class="accent">All Missions Complete!</span>', 'You cleared the whole list. Nicely driven.');
   playFanfare();
+}
+
+function failRun() {
+  State.running = false;
+  saveProgress();
+  showRunSummary('🛠️ <span class="accent">Limped Home</span>', 'Your vehicle took too much damage. Ease off the hard hits next run.');
 }
 
 function fmtTime(s) {
@@ -2509,6 +2997,9 @@ function fmtTime(s) {
 // hide run-only HUD + drop the ghost when a run ends or we return to the menu
 function clearRunHud() {
   const mm = document.getElementById('minimap'); if (mm) mm.style.display = 'none';
+  if (condWrap) condWrap.style.display = 'none';
+  if (speedFxEl) speedFxEl.style.opacity = 0;
+  if (cdEl) { cdEl.style.opacity = 0; cdLast = ''; }
   showTutBanner(null);
   if (ghostGroup) { scene.remove(ghostGroup); ghostGroup = null; }
 }
@@ -2623,7 +3114,22 @@ function buildGhost() {
       if (o.material) { o.material.transparent = true; o.material.opacity = 0.32; o.material.depthWrite = false; }
     }
   });
+  const plate = makeLabelSprite('🏁 BEST');   // floating nameplate so you notice you're racing it
+  if (plate) { plate.position.set(0, 3.2, 0); ghostGroup.add(plate); }
   scene.add(ghostGroup);
+}
+// Small billboard text label (canvas → sprite). Used for the ghost nameplate.
+function makeLabelSprite(text) {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.font = 'bold 34px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(20,28,40,0.7)'; if (g.fillRect) g.fillRect(0, 0, 256, 64);
+  g.fillStyle = '#aee0ff'; g.fillText(text, 128, 34);
+  const tex = new THREE.CanvasTexture(c);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false }));
+  sp.scale.set(4, 1, 1);
+  return sp;
 }
 function recordGhostSample(dt) {
   State.ttSampleT += dt;
@@ -2645,18 +3151,23 @@ function playGhost(elapsed) {
 function ttComplete() {
   State.ttFinished = true; State.running = false;
   const elapsed = clock.elapsedTime - State.runStart;
-  addCoins(120);
   const prevBest = ghostBestMs;
   const isRecord = !prevBest || elapsed < prevBest;
+  // medal vs your best (first-ever completion = gold record). Rewards scale with the medal.
+  let medal, coins;
+  if (!prevBest || isRecord)          { medal = '🥇 Gold'; coins = 200; }
+  else if (elapsed <= prevBest * 1.08) { medal = '🥈 Silver'; coins = 140; }
+  else if (elapsed <= prevBest * 1.20) { medal = '🥉 Bronze'; coins = 90; }
+  else                                 { medal = null; coins = 60; }
+  addCoins(coins);
   if (isRecord) { lsSet(ttKeyBest(), elapsed); lsSet(ttKeyGhost(), JSON.stringify({ dt: 0.1, samples: ghostRec })); }
   saveProgress();
-  document.getElementById('win-title').innerHTML = isRecord ? '⏱️ <span class="accent">New Record!</span>' : '⏱️ <span class="accent">Time Trial Complete</span>';
-  document.getElementById('win-sub').textContent = isRecord ? 'Your fastest run yet — ghost saved for next time.' : (prevBest ? 'Best so far: ' + fmtTime(prevBest) : 'Run saved.');
+  const title = isRecord ? '⏱️ <span class="accent">New Record!</span>'
+                         : (medal ? medal.split(' ')[0] + ' <span class="accent">' + medal.split(' ')[1] + '</span>' : '⏱️ <span class="accent">Finished</span>');
+  const sub = isRecord ? 'Your fastest run yet — ghost saved for next time.'
+                       : (medal ? medal + ' · best ' + fmtTime(prevBest) : 'Best so far: ' + fmtTime(prevBest));
+  showRunSummary(title, sub);
   document.getElementById('win-time').textContent = fmtTime(elapsed);
-  document.getElementById('win-dist').textContent = (State.distance / 1000).toFixed(2) + ' km';
-  document.getElementById('win-overlay').classList.add('show');
-  clearRunHud();
-  if (Audio.engineGain && Audio.ctx) Audio.engineGain.gain.setTargetAtTime(0, Audio.ctx.currentTime, 0.3);
   playFanfare();
 }
 function updateTimeTrial(dt) {
@@ -3308,6 +3819,38 @@ const MODES = {
 const QOPTS = [['low', 'Low', 'Best performance'], ['med', 'Medium', 'Balanced'], ['high', 'High', 'Best visuals']];
 const AOPTS = [['cel', 'Cel-Shaded', 'Inked comic look'], ['flat', 'Flat Low-Poly', 'Faceted polygon look']];
 
+// Coin celebration: a short DOM confetti burst on a purchase/unlock. Self-contained (no
+// CSS/HTML deps) so it works on the menu overlay and carries to the extension via game.js.
+const CONFETTI_COLORS = ['#f4c542', '#e0709a', '#1f9c9c', '#00e5a0', '#c0392f', '#6a4fb0', '#e7ebf0'];
+function coinCelebration() {
+  if (typeof document === 'undefined' || !document.body || typeof requestAnimationFrame !== 'function') return;
+  const host = document.body;
+  const cx = window.innerWidth / 2, cy = window.innerHeight * 0.32;
+  const bits = [];
+  for (let i = 0; i < 28; i++) {
+    const d = document.createElement('div');
+    const col = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+    d.style.cssText = 'position:fixed;left:0;top:0;width:9px;height:9px;border-radius:2px;pointer-events:none;z-index:9999;' +
+      'background:' + col + ';will-change:transform,opacity;';
+    host.appendChild(d);
+    const ang = (Math.PI * 2 * i) / 28 + (vfxRand() - 0.5) * 0.4;
+    const spd = 240 + vfxRand() * 260;
+    bits.push({ el: d, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 260, x: cx, y: cy, rot: vfxRand() * 360, vr: (vfxRand() - 0.5) * 720 });
+  }
+  let t = 0;
+  const step = () => {
+    const dt = 1 / 60; t += dt;
+    bits.forEach(b => {
+      b.vy += 900 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.rot += b.vr * dt;
+      b.el.style.transform = `translate(${b.x}px,${b.y}px) rotate(${b.rot}deg)`;
+      b.el.style.opacity = Math.max(0, 1 - t / 1.3);
+    });
+    if (t < 1.3) requestAnimationFrame(step);
+    else bits.forEach(b => b.el.remove());
+  };
+  requestAnimationFrame(step);
+}
+
 // Repaint vehicle chips with lock/cost state + refresh coin balances (menu + win).
 function refreshMenu() {
   const vc = document.getElementById('vehicle-choices');
@@ -3355,7 +3898,7 @@ function buildMenu() {
     el.dataset.key = key;
     el.addEventListener('click', () => {
       if (!isUnlocked(key)) {                 // locked → try to buy it
-        if (tryUnlock(key)) { showToast('🔓 ' + v.name + ' unlocked!', ''); playDing(); refreshMenu(); }
+        if (tryUnlock(key)) { showToast('🔓 ' + v.name + ' unlocked!', ''); playDing(); coinCelebration(); refreshMenu(); }
         else { showToast('🔒 Need ' + UNLOCK_COST[key] + ' coins', 'You have ' + Math.floor(Progress.coins)); return; }
       }
       selectedVehicle = key;
@@ -3393,7 +3936,7 @@ function buildMenu() {
       el.style.minWidth = '74px'; el.style.padding = '8px 8px';
       el.addEventListener('click', () => {
         if (!liveryUnlocked(liv.id)) {
-          if (tryUnlockLivery(liv.id)) { showToast('🎨 ' + liv.name + ' unlocked!', ''); playDing(); }
+          if (tryUnlockLivery(liv.id)) { showToast('🎨 ' + liv.name + ' unlocked!', ''); playDing(); coinCelebration(); }
           else { showToast('🔒 Need ' + liv.cost + ' coins', 'You have ' + Math.floor(Progress.coins)); refreshMenu(); return; }
         }
         Progress.livery = liv.id; saveProgress();
@@ -3494,6 +4037,10 @@ function startGame() {
   State.launchT = 0; State.driftDist = 0; State._driftReward = 0;
   State.touchSteer = null; State.touchThrottle = null;
   State.wasMoving = false; State.offRoad = false; State.won = false;
+  State.condition = 100; State.topSpeedRun = 0; State.nearMisses = 0; State.smashCount = 0;
+  State.hold100 = 0; State.offRoadDist = 0; State.jumpCount = 0; State._wasAir = false;
+  State._coinsStart = Progress.coins; dmgCool = 0;
+  State.countdown = (State.mode === 'challenge' || State.mode === 'timetrial') ? 3.2 : 0;
   State.ttFinished = false; State.ttSampleT = 0; ghostRec = []; ttMile = 0;
   State.tutStep = -1; State.tutT = 0;
   window.__coneProg = '0/6';
