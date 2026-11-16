@@ -1,11 +1,11 @@
 {
   "name": "openroads-extension",
-  "version": "1.4",
-  "description": "Free 3D driving game — cruise, drift & race scenic open roads. Time trials, ghost races, challenges, and a chill Zen mode.",
+  "version": "1.5",
+  "description": "Free 3D driving game \u2014 cruise, drift & race scenic open roads. Time trials, ghost races, challenges, and a chill Zen mode.",
   "private": true,
   "scripts": {
-    "sync": "test -f lib/three.min.js || { echo 'ERROR: lib/three.min.js is missing' >&2; exit 1; } && cp ../game.js game.js && mkdir -p lib/postprocessing lib/shaders assets && cp ../lib/GLTFLoader.js lib/ && cp ../lib/postprocessing/*.js lib/postprocessing/ && cp ../lib/shaders/*.js lib/shaders/ && cp -R ../assets/. assets/ && sed 's#https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js#lib/three.min.js#' ../index.html > game.html",
-    "build": "npm run sync && rm -f openroads-extension.zip && zip -r -X openroads-extension.zip manifest.json background.js game.html game.js lib assets icons -x '*.DS_Store'",
+    "sync": "test -f lib/three.min.js || { echo 'ERROR: lib/three.min.js is missing' >&2; exit 1; } && cp ../game.js game.js && rm -rf js && cp -R ../js js && mkdir -p lib/postprocessing lib/shaders assets && cp ../lib/GLTFLoader.js lib/ && cp ../lib/postprocessing/*.js lib/postprocessing/ && cp ../lib/shaders/*.js lib/shaders/ && cp -R ../assets/. assets/ && sed 's#https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js#lib/three.min.js#' ../index.html > game.html",
+    "build": "npm run sync && rm -f openroads-extension.zip && zip -r -X openroads-extension.zip manifest.json background.js game.html game.js js lib assets icons -x '*.DS_Store'",
     "clean": "rm -f openroads-extension.zip"
   },
   "license": "MIT"

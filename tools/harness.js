@@ -36,6 +36,16 @@ function seededMath() {
   return M;
 }
 
+// Date whose now() can be frozen/advanced by the tests (live road pacing runs in simulated
+// time, not wall time). Unfrozen it is the real clock.
+const clockCtl = { frozen: null };
+function fakeDate() {
+  return class extends Date {
+    constructor(...a) { if (a.length) super(...a); else super(clockCtl.frozen == null ? Date.now() : clockCtl.frozen); }
+    static now() { return clockCtl.frozen == null ? Date.now() : clockCtl.frozen; }
+  };
+}
+
 // --- DOM stubs ---
 function elStub() {
   return new Proxy({
@@ -80,13 +90,16 @@ const sandbox = {
   requestAnimationFrame() { return 0; },     // no-op: animate() runs once, no recursion
   cancelAnimationFrame() {},
   setInterval() { return 0; }, clearInterval() {}, setTimeout() { return 0; }, clearTimeout() {},
-  performance: { now: () => 0 }, console, fetch: undefined, Math: seededMath(), JSON, Date, Object, Array
+  performance: { now: () => 0 }, console, fetch: undefined, Math: seededMath(), JSON, Date: fakeDate(), Object, Array
 };
 sandbox.globalThis = sandbox;
 sandbox.self = sandbox;
 vm.createContext(sandbox);
 
-let code = fs.readFileSync(path.join(__dirname, '..', 'game.js'), 'utf8');
+// Load game.js + the feature modules in the same order index.html does (shared global scope).
+const MODULES = ['game.js', 'js/origin.js', 'js/daynight.js', 'js/weather.js', 'js/layout.js', 'js/layout-pieces.js',
+                 'js/billboards.js', 'js/director.js', 'js/ambient.js', 'js/live.js'];
+let code = MODULES.map(f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n;\n');
 // expose internals + a season/vehicle setter (they're lexical consts/lets in game.js)
 code += `
 ;globalThis.__game = {
@@ -195,6 +208,12 @@ code += `
   // off (the game's autodrive does exactly this — see the autoOn branch in update()).
   followRoad: () => { const i = nearestPathInfo(State.carX, State.carZ); State.heading = Math.atan2(i.hx, i.hz) + i.lateral * 0.02; },
   // followRoad + an extra lateral bias so the test driver can dodge a blocking obstacle.
+  ORIGIN, PATH, LAYOUT, PIECES, DN, WX, LIVE, sceneryPool: () => sceneryPool,
+  rebaseCount: () => rebaseCount, rebaseWorld, heightAt, samplePath, nearestPathInfo,
+  regionAt, regionAtIdx, placeName, sceneryHidden, layoutActiveCount, layoutSignature, padAtten,
+  skyFactors, liveSeat, liveTargetS, liveHour, liveSeed, utcYmd, integratePath, weatherKindAt,
+  sanitizeBillboardMsg, billboardCopy, isAmbientMode, NIGHT_MATS, nextShot, DIR,
+  setTOD: (v) => setTimeOfDay(v), setRouteSeed: (v) => { ROUTE_SEED = v; },
   steerTo: (bias) => { const i = nearestPathInfo(State.carX, State.carZ); State.heading = Math.atan2(i.hx, i.hz) + i.lateral * 0.02 + (bias || 0); }
 };`;
 
@@ -516,6 +535,126 @@ try {
   const auto = zenStep(true), manual = zenStep(false);
   check(`zen: autodrive earns 25% distance coins (${auto} vs manual ${manual})`, manual === 10 && auto === 2.5);
 } catch (e) { check('zen: economy check ran', false); console.error(e.stack || e); }
+
+
+// ---- Endless road: floating origin, regions, layout, live road, day/night ----
+// Rebase invariance: shifting the world must not change any terrain height or road shape.
+try {
+  G.setTraffic(true); G.setVehicle('car'); G.setSeason('summer'); G.setMode('zen'); G.startGame();
+  const sp = G.samplePath(300), px = sp.x + sp.nx * 40, pz = sp.z + sp.nz * 40;
+  const h0 = G.heightAt(px, pz), rx = sp.x, rz = sp.z;
+  G.rebaseWorld(1024, -2048);
+  const h1 = G.heightAt(px - 1024, pz + 2048), sp1 = G.samplePath(300);
+  check(`origin: terrain height unchanged by rebase (Δ ${Math.abs(h1 - h0).toExponential(1)} < 1e-6)`, Math.abs(h1 - h0) < 1e-6);
+  check('origin: road shifted by exactly the rebase offset', Math.abs(sp1.x - (rx - 1024)) < 1e-9 && Math.abs(sp1.z - (rz + 2048)) < 1e-9);
+  check('origin: ORIGIN accumulates the offset', G.ORIGIN.x === 1024 && G.ORIGIN.z === -2048);
+} catch (e) { check('origin: rebase check ran', false); console.error(e.stack || e); }
+
+// Live road geometry: integratePath must reproduce pathPush exactly (all clients agree).
+try {
+  G.setMode('zen'); G.startGame();
+  sandbox.__pm = 1200; vm.runInContext('pathMaintain(__pm)', sandbox);
+  const node = G.PATH.nodes.find(n => n.s === 1200), a = G.integratePath(1200);
+  check(`live: integratePath matches the generated road (Δ ${Math.hypot(node.x - a.x, node.z - a.z).toExponential(1)})`,
+    !!node && Math.abs(node.x - a.x) < 1e-9 && Math.abs(node.z - a.z) < 1e-9 && Math.abs(node.head - a.head) < 1e-12);
+} catch (e) { check('live: integratePath check ran', false); console.error(e.stack || e); }
+
+// Regions: never the same region twice in a row; towns occur; names deterministic.
+try {
+  G.setRouteSeed(4242);
+  const seasons = ['summer', 'spring', 'winter', 'monsoon', 'desert'];
+  let repeats = 0, towns = 0;
+  seasons.forEach(se => { G.setSeason(se); for (let k = 1; k < 300; k++) { if (G.regionAtIdx(k) === G.regionAtIdx(k - 1)) repeats++; if (G.regionAtIdx(k) === 'town') towns++; } });
+  check(`regions: no back-to-back repeats (${repeats})`, repeats === 0);
+  check(`regions: towns appear along the route (${towns} in 1500 regions)`, towns > 100);
+  check('regions: place names deterministic for a seed', G.placeName(17) === G.placeName(17) && /^[A-Z][a-z]+$/.test(G.placeName(17)));
+  G.setSeason('desert');
+  check('regions: desert never rolls farmland/forest', [...Array(300).keys()].every(k => !['farmland', 'forest'].includes(G.regionAtIdx(k))));
+  G.setSeason('summer');
+} catch (e) { check('regions: check ran', false); console.error(e.stack || e); }
+
+// Ambient modes hide on-road hazards; challenge keeps them.
+try {
+  G.setMode('challenge'); G.startGame();
+  const ob = { kind: 'barricade', s: 100 };
+  const inChallenge = G.sceneryHidden(ob);
+  G.setMode('frame'); G.startGame();
+  check('ambient: on-road obstacles hidden in Frame, kept in Challenge', G.sceneryHidden(ob) === true && inChallenge === false);
+  check('ambient: frame is an ambient mode, zen is not', G.isAmbientMode() && (G.setMode('zen'), !G.isAmbientMode()));
+} catch (e) { check('ambient: hazard visibility check ran', false); console.error(e.stack || e); }
+
+// Endless soak: 30 simulated minutes of Ambient Frame autodrive. Everything must stay bounded.
+try {
+  // Frozen, advancing clock: weather follows wall-clock slots and its particle swaps draw from the
+  // shared Math.random, so a real clock would make the route (and this test) non-deterministic.
+  clockCtl.frozen = Date.UTC(2026, 10, 16, 13, 0, 0);
+  G.setTraffic(true); G.setVehicle('car'); G.setSeason('summer'); G.setMode('frame'); G.startGame();
+  resetKeys(G.keys);
+  const S = G.State, poolN = G.sceneryPool().length, glowN = G.NIGHT_MATS.length;
+  const layoutCap = Object.values(G.LAYOUT.pools).reduce((n, p) => n + p.length, 0);
+  const coins0 = G.Progress.coins, best0 = S.best, hour0 = G.DN.hour;
+  let hour1 = hour0;
+  let maxPath = 0, maxPads = 0, maxAbs = 0, maxActive = 0, maxRoadD = 0, threw = null;
+  const t0 = Date.now(), FR = 30 * 60 * 30;
+  for (let i = 0; i < FR && !threw; i++) {
+    clockCtl.frozen += 1000 / 30;
+    try { G.update(1 / 30); } catch (e) { threw = e; }
+    if (i === 1800) hour1 = G.DN.hour;                    // after 60 s
+    if (i % 300 === 0) {
+      maxPath = Math.max(maxPath, G.PATH.nodes.length); maxPads = Math.max(maxPads, G.LAYOUT.pads.length);
+      maxAbs = Math.max(maxAbs, Math.abs(S.carX), Math.abs(S.carZ)); maxActive = Math.max(maxActive, G.layoutActiveCount());
+      maxRoadD = Math.max(maxRoadD, G.nearestPathInfo(S.carX, S.carZ).d);
+    }
+  }
+  clockCtl.frozen = null;
+  if (threw) console.error(threw.stack || threw);
+  check(`soak: 30 min of Frame autodrive ran without throwing (${((Date.now() - t0) / 1000).toFixed(1)}s, ${(S.distance / 1000).toFixed(1)} km)`, !threw && S.distance > 25000);
+  check(`soak: world rebased ${G.rebaseCount()}× and the car stayed near the origin (max |xz| ${maxAbs.toFixed(0)}m)`, G.rebaseCount() >= 10 && maxAbs < 2048 + 200);
+  check(`soak: autodrive stayed on the road (max ${maxRoadD.toFixed(1)}m from centre)`, maxRoadD < 6.5);
+  check(`soak: path buffer bounded (${maxPath} nodes)`, maxPath < 200);
+  check(`soak: pools fixed — scenery ${G.sceneryPool().length}/${poolN}, layout active ${maxActive}/${layoutCap}, pads ≤ ${maxPads}`,
+    G.sceneryPool().length === poolN && maxActive <= layoutCap && maxPads < 60);
+  check(`soak: no night-material leak (${G.NIGHT_MATS.length} == ${glowN})`, G.NIGHT_MATS.length === glowN);
+  check('soak: screensaver earns no coins and sets no record', G.Progress.coins === coins0 && S.best === best0);
+  check(`soak: the day advances 0.8 h per real minute (${hour0.toFixed(2)}h → ${hour1.toFixed(2)}h)`, Math.abs(((hour1 - hour0 + 24) % 24) - 0.8) < 0.01);
+  check('soak: no NaN after 30 min', Number.isFinite(S.carX) && Number.isFinite(S.carZ) && Number.isFinite(S.speed) && Number.isFinite(S.s));
+  check(`soak: layout spawned set-pieces (${G.layoutActiveCount()} active)`, G.layoutActiveCount() > 5);
+} catch (e) { check('soak: ran without throwing', false); console.error(e.stack || e); }
+
+// Live road: two "clients" seated at the same instant agree on origin + layout; pacer tracks.
+try {
+  G.setVehicle('car'); G.setSeason('summer'); G.setMode('live'); G.startGame();
+  const now = Date.now();
+  G.liveSeat(now); const o1 = { x: G.ORIGIN.x, z: G.ORIGIN.z }, sig1 = G.layoutSignature();
+  G.liveSeat(now); const sig2 = G.layoutSignature();
+  check('live: identical origin + set-piece layout for the same instant', o1.x === G.ORIGIN.x && o1.z === G.ORIGIN.z && sig1 === sig2 && sig1.length > 10);
+  check('live: seed + hour are pure functions of the clock', G.liveSeed(now) === G.liveSeed(now) && G.liveHour(now) === G.liveHour(now));
+  resetKeys(G.keys);
+  clockCtl.frozen = Date.UTC(2026, 10, 16, 15, 0, 0);    // simulated clock: advances with the sim
+  G.liveSeat(clockCtl.frozen);
+  let maxErr = 0;
+  for (let i = 0; i < 2700; i++) {                         // 90 s
+    clockCtl.frozen += 1000 / 30; G.update(1 / 30);
+    if (i > 300) maxErr = Math.max(maxErr, Math.abs(G.liveTargetS(clockCtl.frozen) - G.State.s));
+  }
+  check(`live: car holds the shared live position (max err ${maxErr.toFixed(1)}m < 40)`, maxErr < 40);
+  G.State.carX += 5000;                                    // wander far off → must re-seat
+  for (let i = 0; i < 40; i++) { clockCtl.frozen += 1000 / 30; G.update(1 / 30); }
+  check('live: wandering off re-seats onto the live road', Math.abs(G.liveTargetS(clockCtl.frozen) - G.State.s) < 60);
+  clockCtl.frozen = null;
+} catch (e) { check('live: ran without throwing', false); console.error(e.stack || e); }
+
+// Day/night factors + time-of-day setting; billboard sanitising.
+try {
+  const n = G.skyFactors(0), d = G.skyFactors(12), du = G.skyFactors(18);
+  check(`daynight: midnight is night (${n.night.toFixed(2)}), noon is day (${d.day.toFixed(2)}), 18:00 is dusk (${du.dusk.toFixed(2)})`, n.night > 0.95 && d.day > 0.95 && du.dusk > 0.9);
+  G.setTOD('night'); G.setMode('challenge'); G.startGame();
+  check('daynight: "Night" setting applies in Challenge', Math.abs(G.DN.hour - 23) < 1e-9);
+  G.setTOD('auto'); G.startGame();
+  check('daynight: "Auto" keeps Challenge at noon', Math.abs(G.DN.hour - 11) < 1e-9);
+  const clean = G.sanitizeBillboardMsg('Hi\u0000\u0007 there\n' + 'x'.repeat(80));
+  check(`billboards: message sanitised + capped (${JSON.stringify(clean.slice(0, 20))}…, ${clean.length} chars)`, clean.length <= 40 && !/[\u0000-\u001f]/.test(clean));
+} catch (e) { check('daynight/billboards: check ran', false); console.error(e.stack || e); }
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -529,6 +529,7 @@ function tryUnlockLivery(id) {
 }
 const ZEN_AUTODRIVE_COIN_RATE = 0.25;   // Zen distance coins while autodrive holds the throttle
 function addCoins(n) {
+  if (isAmbientMode()) return;   // screensaver modes (Frame / Live) never earn coins
   // damaged vehicles earn at half rate in challenge — a soft penalty, not a hard stop.
   if (State.mode === 'challenge' && State.condition < 50) n *= 0.5;
   Progress.coins += n;
@@ -658,9 +659,12 @@ function riverHumpAt(s) {
 }
 function elevationAt(s) { return baseElevationAt(s) + riverHumpAt(s); }
 function bumpAt(x, z) {        // off-road terrain relief (grows away from the road)
-  return 3.4 * Math.sin(x * 0.018 + z * 0.012)
+  const pad = padAtten(x, z);     // flat ground under lakes / barns / fields (local coords)
+  if (pad <= 0) return 0;
+  x += ORIGIN.x; z += ORIGIN.z;  // absolute coords: relief must not change when the world rebases
+  return pad * (3.4 * Math.sin(x * 0.018 + z * 0.012)
        + 2.6 * Math.cos(x * 0.009 - z * 0.02 + 2.1)
-       + 1.7 * Math.sin((x + z) * 0.028 + 0.7);
+       + 1.7 * Math.sin((x + z) * 0.028 + 0.7));
 }
 
 function pathSeedNode() {
@@ -887,6 +891,7 @@ function buildSkyDecor(S, R) {
       transparent: true, opacity: 0.9, depthWrite: false, fog: false }));
     core.scale.setScalar(34); core.position.copy(dir);
     skyDome.add(core);
+    skyDome.userData.sun = [halo, core];   // day/night cycle moves + tints these
   }
   // clouds: N index-placed clusters of a few flat-shaded icosahedra, kept LOW (just above
   // the horizon) so they're visible from the road, not lost overhead.
@@ -916,6 +921,7 @@ function buildSkyDecor(S, R) {
     cloudGroup.add(cluster);
   }
   skyDome.add(cloudGroup);
+  cloudGroup.userData.mat = cmat;           // day/night + weather tint the clouds
 }
 
 // ---------------------------------------------------------------------------
@@ -998,6 +1004,8 @@ function buildWorld() {
     hemiLight.intensity = (selectedSeason === 'monsoon') ? 0.28 : 0.34;
   }
 
+  resetNightGlow();   // world rebuild re-registers its night-lit materials
+
   // --- Procedural terrain grid (follows car) + distant hill ring ---
   if (terrainGroup) { scene.remove(terrainGroup); disposeTree(terrainGroup); }
   terrainGroup = new THREE.Group();
@@ -1023,6 +1031,10 @@ function buildWorld() {
 
   // --- Weather particles ---
   buildParticles(S);
+
+  // --- Regional layout pieces (houses, barns, turbines, mountains, billboards…) + sky cycle ---
+  buildLayout(S);
+  captureDayBase(S);
 
   // update tag
   document.getElementById('scene-name').textContent = S.name;
@@ -1130,7 +1142,8 @@ function updateTerrain(force) {
     const ditch = info.d <= edge + 1 ? TERRAIN_DITCH : (info.d >= edge + 9 ? 0 : TERRAIN_DITCH * (edge + 9 - info.d) / 8);
     H[i] = y - ditch;
     // ground → groundEdge by world-space value noise (two skewed axes hide the grid) + relief
-    const nse = 0.5 * (vnoise((wx + wz * 0.6) * 0.021 + 5.3) + vnoise((wz - wx * 0.5) * 0.017 + 40.7));
+    const ax = wx + ORIGIN.x, az = wz + ORIGIN.z;   // absolute: tint must survive a rebase
+    const nse = 0.5 * (vnoise((ax + az * 0.6) * 0.021 + 5.3) + vnoise((az - ax * 0.5) * 0.017 + 40.7));
     let t = (nse - 0.5) * 1.4 + 0.35 + (y - info.y) * 0.03;
     t = t < 0 ? 0 : (t > 1 ? 1 : t);
     // slightly darker dirt band hugging the road edge, fading out over 4 m
@@ -1168,20 +1181,24 @@ function makeFacadeTexture(base, cols, rows) {
   if (FACADE_CACHE[key]) return FACADE_CACHE[key];
   const cw = 128, ch = 256, cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
   const x = cv.getContext('2d');
+  const mv = document.createElement('canvas'); mv.width = cw; mv.height = ch;   // night emissive mask
+  const mx = mv.getContext('2d'); mx.fillStyle = '#000'; mx.fillRect(0, 0, cw, ch);
   x.fillStyle = '#' + new THREE.Color(base).getHexString(); x.fillRect(0, 0, cw, ch);
   const pad = cw * 0.13, gw = (cw - pad * 2) / cols, gh = (ch - pad * 1.6) / (rows + 1);
   const win = ['#ffe6a8', '#ffe6a8', '#cfe2ee', '#9fb6c4', '#2c3a44'];   // warm-lit biased
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const wx = pad + c * gw + gw * 0.2, wy = pad + r * gh + gh * 0.2, ww = gw * 0.6, wh = gh * 0.58;
     x.fillStyle = '#26323c'; x.fillRect(wx - 1.5, wy - 1.5, ww + 3, wh + 3);   // frame
-    x.fillStyle = win[Math.floor(Math.random() * win.length)];
-    x.fillRect(wx, wy, ww, wh);
+    const wc = win[Math.floor(Math.random() * win.length)];
+    x.fillStyle = wc; x.fillRect(wx, wy, ww, wh);
+    if (wc === '#ffe6a8') { mx.fillStyle = '#ffd890'; mx.fillRect(wx, wy, ww, wh); }   // warm windows light up at night
   }
   // darker ground-floor / storefront band
   x.fillStyle = 'rgba(0,0,0,0.28)'; x.fillRect(0, ch - gh * 1.2, cw, gh * 1.2);
   const tex = new THREE.CanvasTexture(cv);
   tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter;
   if (renderer) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.userData = { mask: new THREE.CanvasTexture(mv) };
   FACADE_CACHE[key] = tex; return tex;
 }
 
@@ -1326,7 +1343,7 @@ function updateRoadRibbon() {
     pos[b] = sp.x - sp.nx * hw; pos[b + 1] = sp.y - lift + 0.05; pos[b + 2] = sp.z - sp.nz * hw;
   }
   roadGeo.attributes.position.needsUpdate = true;
-  if (roadTex) roadTex.offset.y = State.s / ROAD_TILE;
+  if (roadTex) roadTex.offset.y = (State.s / ROAD_TILE) % 1;   // wrap: a 24/7 drive would lose float32 precision
   updateRoadside();
 }
 
@@ -1569,7 +1586,7 @@ function makeScenicProp(kind, S) {
       const base = cityCols[Math.floor(Math.random() * cityCols.length)];
       const cols = tall ? 3 : 4, rows = tall ? 9 : (h < 6 ? 2 : 4);
       const tex = makeFacadeTexture(base, cols, rows);
-      const wall = new THREE.Mesh(sGeo('BoxGeometry', w, h, d), surf(0xffffff, { map: tex }));
+      const wall = new THREE.Mesh(sGeo('BoxGeometry', w, h, d), nightGlow(surf(0xffffff, { map: tex }), tex.userData && tex.userData.mask));
       bx += w / 2;
       wall.position.set(bx, h / 2, (Math.random() - 0.5) * 2.5); wall.castShadow = true; g.add(wall);
       // parapet rim + rooftop unit + (towers) antenna
@@ -2313,6 +2330,8 @@ function updateScenery(dt) {
       o.side = Math.random() > 0.5 ? 1 : -1;
       o.broken = false; o.breakT = 0; o.mesh.rotation.set(0, 0, 0); o.mesh.visible = true;
     }
+    if (o._regS !== o.s) { o._regS = o.s; o.hidden = sceneryHidden(o); o.mesh.visible = !o.hidden; }
+    if (o.hidden) return;                       // region doesn't use this piece on this pass
     const sp = samplePath(o.s, _sp);
     const wx = sp.x + sp.nx * o.side * o.off;
     const wz = sp.z + sp.nz * o.side * o.off;
@@ -2455,7 +2474,7 @@ function updateTraffic(dt) {
     // only interact when the player is moving AND has drifted toward the oncoming lane — a
     // driver holding the centre/right lane (or sitting still) passes safely.
     const pLat = State.lateral || 0;
-    if (pLat > -1.0 || Math.abs(State.speed) < 4) continue;
+    if (pLat > -1.0 || Math.abs(State.speed) < 4 || isAmbientMode()) continue;   // screensaver: traffic is scenery
     const dx = State.carX - wx, dz = State.carZ - wz, d2 = dx * dx + dz * dz;
     if (d2 < 9) {                                        // ~3 m: collision
       const d = Math.sqrt(d2) || 0.01, push = 3 - d;
@@ -2642,7 +2661,7 @@ function updateActors(dt) {
       // FSM: idle/graze → flee (bolt across to the far side) → idle again
       if (o.state === 'idle' || o.state === 'graze') {
         // spook when the car is close, ahead, and moving with some pace
-        if (aheadGap > -4 && aheadGap < 34 && distCar < 30 && Math.abs(State.speed) > 6) {
+        if (aheadGap > -4 && aheadGap < 34 && distCar < 30 && Math.abs(State.speed) > 6 && !isAmbientMode()) {
           o.state = 'flee';
           o.target = -Math.sign(o.lat || 1) * (o.homeOff * 0.9 + 4);   // dash to the opposite verge
           o.credited = false;
@@ -2729,7 +2748,7 @@ function resolveCollisions(dt) {
   let bumped = false;
   for (let i = 0; i < sceneryPool.length; i++) {
     const o = sceneryPool[i];
-    if (!o.cr || o.broken || o.wx === undefined) continue;
+    if (!o.cr || o.broken || o.hidden || o.wx === undefined) continue;
     const dx = State.carX - o.wx, dz = State.carZ - o.wz;
     const minD = o.cr + CAR_R;
     const d2 = dx * dx + dz * dz;
@@ -2763,7 +2782,7 @@ function resolveCollisions(dt) {
   let gm = 1;
   for (let i = 0; i < sceneryPool.length; i++) {
     const o = sceneryPool[i];
-    if (!o.hazard || o.wx === undefined) continue;
+    if (!o.hazard || o.hidden || o.wx === undefined) continue;
     const dx = State.carX - o.wx, dz = State.carZ - o.wz;
     const inside = (dx * dx + dz * dz) < o.hr * o.hr;
     if (inside) {
@@ -2806,6 +2825,9 @@ function update(dt) {
     }
   }
 
+  maybeRebase();                        // floating origin: keep the car near 0,0 on endless drives
+  if (State.mode === 'live') updateLivePacer(dt);
+
   // --- autodrive: hands-off cruising (Zen Drive). User input overrides it. ---
   const userThrottle = keys.up || keys.down || keys.brake;
   const userSteer = keys.left || keys.right;
@@ -2834,8 +2856,8 @@ function update(dt) {
     if (State.speed > 0.5) State.speed -= V.accel * 1.3 * thrScale * dt;
     else State.speed -= V.accel * 0.75 * thrScale * dt;
   } else if (autoOn && !userThrottle) {
-    // ease toward a relaxed cruise (~62% of top speed)
-    const cruise = maxMs * 0.62;
+    // ease toward a relaxed cruise (~62% of top speed; ambient modes cruise slower / pace live)
+    const cruise = ambientCruise(maxMs);
     State.speed += (cruise - State.speed) * Math.min(1, dt * 0.6);
   } else {
     // coast: rolling + aero drag (stronger at speed)
@@ -2911,6 +2933,7 @@ function update(dt) {
   // road keeps generating ahead of wherever the car projects onto it; off-road
   // is true terrain you can roam (just slower), not a bounded side-offset.
   resolveCollisions(dt);                // smash-through (fast) or soft push-out (slow)
+  resolveLayoutCollisions();            // houses, barns, lamps, billboards: soft push-out
 
   const proj = nearestPathInfo(State.carX, State.carZ);
   State.s = proj.s;
@@ -3030,21 +3053,25 @@ function update(dt) {
   updateRoadRibbon();
   updateBridges();
   updateScenery(dt);
+  updateLayout(dt);
+  updateDayNight(dt);
   updateActors(dt);
   updateTraffic(dt);
   updateBlood(dt);
-  updateInteractables(dt);
+  if (!isAmbientMode()) updateInteractables(dt);   // screensaver: no mission props on the road
   updateSplash(dt);
   updateParticles(dt);
   updateCamera(dt, speedFactor);
   updateAudio(dt, maxMs);
   updateTimeTrial(dt);
   updateTutorial(dt);
+  updateAmbient(dt);
   if (updateHUD(dt)) drawMinimap();
 }
 
 const _camTarget = new THREE.Vector3(), _camLook = new THREE.Vector3();
 function updateCamera(dt, speedFactor) {
+  if (isAmbientMode() && updateDirector(dt)) return;   // cinematic shot director owns the camera
   const v = vehicleGroup.position;
   const hx = Math.sin(State.heading), hz = Math.cos(State.heading);  // car forward
   let dist, height, lerp;
@@ -3077,7 +3104,11 @@ function updateCamera(dt, speedFactor) {
     camera.updateProjectionMatrix();
   }
 
-  // sun/shadow + sky ride with the action
+  followSunSky(dt);
+}
+// sun/shadow + sky ride with the action (shared by the chase cam and the ambient director)
+function followSunSky(dt) {
+  const v = vehicleGroup.position;
   sunLight.position.set(v.x + SUN_DIR.x * SUN_DIST, v.y + SUN_DIR.y * SUN_DIST, v.z + SUN_DIR.z * SUN_DIST);
   sunLight.target.position.set(v.x, v.y, v.z);
   if (skyDome) skyDome.position.copy(camera.position);
@@ -3315,6 +3346,7 @@ function fmtTime(s) {
 // ---------------------------------------------------------------------------
 // hide run-only HUD + drop the ghost when a run ends or we return to the menu
 function clearRunHud() {
+  exitAmbient();
   const mm = document.getElementById('minimap'); if (mm) mm.style.display = 'none';
   if (condWrap) condWrap.style.display = 'none';
   if (speedFxEl) speedFxEl.style.opacity = 0;
@@ -4018,7 +4050,8 @@ function bindInput() {
       case 'ArrowRight': case 'KeyD': keys.right = true; e.preventDefault(); break;
       case 'Space': keys.brake = true; e.preventDefault(); break;
       case 'ShiftLeft': case 'ShiftRight': keys.drift = true; break;   // handbrake / drift
-      case 'KeyC': if (State.running) State.camMode = (State.camMode + 1) % 3; break;
+      case 'KeyC': if (State.running) { if (isAmbientMode()) nextShot(true); else State.camMode = (State.camMode + 1) % 3; } break;
+      case 'KeyH': if (State.running && isAmbientMode()) toggleAmbientHud(); break;
       case 'KeyF': if (State.running) {
           State.autodrive = !State.autodrive;
           updateModePill();
@@ -4062,7 +4095,7 @@ function bindInput() {
 function releaseAllInputs() {
   for (const k in keys) keys[k] = false;
   State.touchSteer = null; State.touchThrottle = null;
-  if (State.running && !State.paused) togglePause();
+  if (State.running && !State.paused && !isAmbientMode()) togglePause();   // a frame on a 2nd screen keeps playing
 }
 
 // ---------------------------------------------------------------------------
@@ -4197,7 +4230,9 @@ const MODES = {
   timetrial: { name: 'Time Trial',    icon: '⏱️', desc: 'Same track · race your ghost' },
   daily:     { name: 'Daily Route',   icon: '📅', desc: 'New track each day · daily bonus', base: 'timetrial' },
   zen:       { name: 'Zen Drive',     icon: '🌿', desc: 'Just cruise · autodrive (F)' },
-  practice:  { name: 'Practice',      icon: '🎓', desc: 'Learn the controls, no pressure' }
+  practice:  { name: 'Practice',      icon: '🎓', desc: 'Learn the controls, no pressure' },
+  frame:     { name: 'Ambient Frame', icon: '🖼️', desc: 'Endless screensaver road trip · no HUD' },
+  live:      { name: 'Live Road',     icon: '🔴', desc: 'Same road, same moment, for everyone' }
 };
 // graphics quality presets (sub-label shown on each chip)
 const QOPTS = [['low', 'Low', 'Best performance'], ['med', 'Medium', 'Balanced'], ['high', 'High', 'Best visuals']];
@@ -4271,7 +4306,7 @@ function buildMenu() {
     el.addEventListener('click', () => {
       State.mode = m.base || key; State.daily = key === 'daily';   // daily = time trial on today's seed
       mc.querySelectorAll('.choice').forEach(c => c.classList.toggle('active', c.dataset.key === key));
-      const labels = { zen: 'Start Driving →', timetrial: 'Start Time Trial →', daily: 'Start Daily Route →', practice: 'Start Practice →', challenge: 'Start the Run →' };
+      const labels = { zen: 'Start Driving →', timetrial: 'Start Time Trial →', daily: 'Start Daily Route →', practice: 'Start Practice →', challenge: 'Start the Run →', frame: 'Start the Frame →', live: 'Join the Live Road →' };
       document.getElementById('start-btn').textContent = labels[key] || 'Start →';
     });
     mc.appendChild(el);
@@ -4334,7 +4369,7 @@ function buildMenu() {
     refreshMenu();   // paint livery chips now that they exist (initial call ran before this)
   }
 
-  const startLabels = { zen: 'Start Driving →', timetrial: 'Start Time Trial →', practice: 'Start Practice →', challenge: 'Start the Run →' };
+  const startLabels = { zen: 'Start Driving →', timetrial: 'Start Time Trial →', practice: 'Start Practice →', challenge: 'Start the Run →', frame: 'Start the Frame →', live: 'Join the Live Road →' };
   document.getElementById('start-btn').textContent = startLabels[State.mode] || 'Start →';
 
   // settings: volume slider + quality chips
@@ -4425,6 +4460,7 @@ function buildMenu() {
     document.getElementById('overlay').classList.remove('hidden');
   });
   renderMissionList();
+  buildAmbientMenu();
   makeChipsAccessible();
 }
 // Chips are divs: give them button semantics, keyboard focus, and an aria-pressed that tracks .active.
@@ -4462,12 +4498,14 @@ function startGame() {
   State.daily = State.daily && State.mode === 'timetrial';
   if (State.daily) { State.dailyYmd = dailyYmd(new Date()); pruneDailyKeys(State.dailyYmd); }
   ROUTE_SEED = (State.mode === 'timetrial') ? (State.daily ? dailySeed(State.dailyYmd) : TT_SEED) : Math.floor(Math.random() * 1e6);
+  if (State.mode === 'live') ROUTE_SEED = liveSeed(Date.now());   // shared: everyone drives today's live road
+  resetOrigin();
   State.jumpY = 0; State.vy = 0; State.airborne = false;
   State.hold70 = 0; State.pondTime = 0; State.reverseDist = 0;
   Missions.reset();
   State.runStart = clock.elapsedTime;
   // Zen starts hands-off & objective-free; Challenge/Trial/Practice are manual
-  State.autodrive = (State.mode === 'zen');
+  State.autodrive = (State.mode === 'zen' || isAmbientMode());
   document.getElementById('missions').style.display = (State.mode === 'challenge') ? 'block' : 'none';
   // minimap aids navigation in goal modes; off for zen/practice
   const navMode = (State.mode === 'challenge' || State.mode === 'timetrial');
@@ -4484,6 +4522,8 @@ function startGame() {
 
   // place camera behind
   camera.position.set(0, 5.2, -11);
+  if (State.mode === 'live') liveSeat(Date.now());   // jump to where the shared live drive is right now
+  enterAmbient();                                    // HUD/camera/wake-lock for frame + live (no-op otherwise)
 
   initAudio();
   if (Audio.ctx && Audio.ctx.state === 'suspended') Audio.ctx.resume();
@@ -4496,6 +4536,7 @@ function startGame() {
   if (State.mode === 'challenge') showToast('🏁 ' + MISSIONS.length + ' objectives', 'First up: ' + MISSIONS[0].label);
   else if (State.mode === 'timetrial') showToast((State.daily ? '📅 Daily · ' : '⏱️ ') + (TT_DIST / 1000).toFixed(1) + ' km sprint', ghostData ? 'Beat your ghost: ' + fmtTime(ghostBestMs) : 'Set a time — a ghost saves for next run');
   else if (State.mode === 'practice') startTutorial();
+  else if (isAmbientMode()) showAmbientIntro();
   else showToast('🌿 Zen Drive', 'Just cruise · F toggles autodrive');
 
   // try fullscreen (best effort; ignored if blocked)
@@ -4506,7 +4547,7 @@ function startGame() {
 // persist best score + earned coins periodically
 setInterval(() => {
   if (State.running) {
-    const best = Math.max(State.best, State.distance);
+    const best = isAmbientMode() ? State.best : Math.max(State.best, State.distance);   // a screensaver can't set records
     if (best > State.best) {
       State.best = best;
       lsSet('openroads_best', best);

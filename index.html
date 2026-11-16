@@ -290,6 +290,36 @@
     #help { display: none; }
     .menu h1 { font-size: 30px; }
   }
+
+  /* ---------- Ambient Frame / Live Road ---------- */
+  body.ambient #hud .panel, body.ambient #touch, body.ambient #minimap, body.ambient #missions,
+  body.ambient #pause-btn { opacity: 0; pointer-events: none; transition: opacity 0.6s; }
+  body.ambient.ambient-hud #hud .panel:not(#missions) { opacity: 1; }
+  body.ambient:not(.ambient-idle) #pause-btn { opacity: 0.85; pointer-events: auto; }
+  body.ambient.ambient-idle, body.ambient.ambient-idle canvas { cursor: none; }
+  #amb-caption {
+    position: fixed; left: 42px; bottom: 46px; z-index: 15; pointer-events: none;
+    color: #fff; text-shadow: 0 2px 14px rgba(0,0,0,0.45); opacity: 0; transform: translateY(10px);
+    transition: opacity 1.4s ease, transform 1.4s ease; max-width: min(560px, calc(100vw - 84px));
+  }
+  #amb-caption.show { opacity: 1; transform: none; }
+  #amb-cap-title { font-size: clamp(26px, 4vw, 44px); font-weight: 800; letter-spacing: -0.5px; line-height: 1.05; }
+  #amb-cap-sub { margin-top: 6px; font-size: clamp(13px, 1.5vw, 16px); font-weight: 500; opacity: 0.92; }
+  #amb-caption::before { content: ''; display: block; width: 46px; height: 3px; border-radius: 2px; background: #ffd27a; margin-bottom: 12px; }
+  #live-badge {
+    position: fixed; top: 18px; left: 50%; transform: translateX(-50%); z-index: 16; display: none;
+    align-items: center; gap: 8px; padding: 6px 13px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    letter-spacing: 1px; color: #fff; background: rgba(20, 24, 32, 0.55); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  body.live #live-badge { display: flex; }
+  #live-badge .rec { width: 8px; height: 8px; border-radius: 50%; background: #ff4d4d; animation: livepulse 1.6s ease-in-out infinite; }
+  #live-badge #live-km { font-weight: 500; opacity: 0.85; font-variant-numeric: tabular-nums; }
+  @keyframes livepulse { 50% { opacity: 0.25; } }
+  @media (prefers-reduced-motion: reduce) { #live-badge .rec { animation: none; } #amb-caption { transition: opacity 0.4s; transform: none; } }
+  .bb-row { display: flex; align-items: center; gap: 10px; font-size: 13px; justify-content: center; flex-wrap: wrap; }
+  .bb-row input { width: min(300px, 70vw); padding: 7px 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.25);
+    background: rgba(255,255,255,0.08); color: inherit; font: inherit; }
+  body.flat .bb-row input { border-color: rgba(120, 96, 60, 0.35); background: rgba(255,255,255,0.5); }
 </style>
 </head>
 <body>
@@ -339,6 +369,10 @@
 
   <button id="pause-btn" class="panel" aria-label="Pause">❚❚</button>
 
+  <!-- Ambient Frame / Live Road overlays -->
+  <div id="amb-caption" role="status" aria-live="polite"><div id="amb-cap-title"></div><div id="amb-cap-sub"></div></div>
+  <div id="live-badge"><span class="rec"></span>LIVE ROAD<span id="live-km">km 0.0</span></div>
+
   <!-- In-drive pause menu with settings -->
   <div id="pause-menu">
     <div class="menu">
@@ -370,7 +404,7 @@
   <div id="overlay">
     <div class="menu">
       <h1>Open <span class="accent">Roads</span></h1>
-      <div class="sub">A scenic procedural drive. Cruise in Zen, or take on the Challenge across road & wild terrain.</div>
+      <div class="sub">A scenic procedural drive that never ends. Cruise in Zen, take on the Challenge, or leave it running as a living window.</div>
 
       <div class="menu-scroll">
         <div id="coin-bal">🪙 <b id="coin-bal-n">0</b> coins</div>
@@ -399,6 +433,8 @@
           </div>
           <div class="choices" id="quality-choices"></div>
           <div class="choices" id="motion-choices" aria-label="Reduced motion"></div>
+          <div class="choices" id="tod-choices" aria-label="Time of day"></div>
+          <div class="bb-row"><label for="bb-msg">Your billboard message</label><input id="bb-msg" type="text" maxlength="40" placeholder="e.g. Happy birthday, Sam!" autocomplete="off"></div>
           <div class="q-caption">Graphics quality — higher looks sharper with more detail &amp; shadows; lower runs smoother on slower devices. Applies on your next run.</div>
         </div>
       </div>
@@ -437,5 +473,14 @@
   <script src="lib/shaders/LuminosityHighPassShader.js"></script>
   <script src="lib/postprocessing/UnrealBloomPass.js"></script>
   <script src="game.js"></script>
+  <script src="js/origin.js"></script>
+  <script src="js/daynight.js"></script>
+  <script src="js/weather.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/layout-pieces.js"></script>
+  <script src="js/billboards.js"></script>
+  <script src="js/director.js"></script>
+  <script src="js/ambient.js"></script>
+  <script src="js/live.js"></script>
 </body>
 </html>
