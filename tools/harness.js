@@ -130,6 +130,7 @@ code += `
   setMode: (m) => { State.mode = m; State.daily = false; },
   setDaily: () => { State.mode = 'timetrial'; State.daily = true; },
   routeSeed: () => ROUTE_SEED,
+  setSeed: (v) => { ROUTE_SEED = v; },
   dailyYmd, dailySeed, dailyKey, pruneDailyKeys, ttComplete, damageVehicle, failRun,
   DAILY, RUN_BONUS, MISSION_POOL, Progress, missions: () => MISSIONS,
   TT_DIST: (typeof TT_DIST !== 'undefined') ? TT_DIST : 2000,
@@ -215,6 +216,8 @@ code += `
   skyFactors, liveSeat, liveTargetS, liveHour, liveSeed, utcYmd, integratePath, weatherKindAt,
   sanitizeBillboardMsg, billboardCopy, isAmbientMode, NIGHT_MATS, nextShot, DIR,
   setTOD: (v) => setTimeOfDay(v), setRouteSeed: (v) => { ROUTE_SEED = v; },
+  perfStep, TREE_OFF, riverDatum, elevationAt,
+  propStation, heightAt, nearestPathInfo, seatAt, RIVER_HALF, RIVER_BANK,
   noise3, rockRadius, riverCut, riverBed: () => _riverBed, riverCenter, baseElevationAt, heightFromPath, samplePath, floraAt, gradeLook, shaftStrength,
   fireflyLevel, mistLevel, skyFactors, setArtStyle, artStyle: () => Settings.artStyle, RIVER_BED, FLORA_NEAR, inRiverZone, layoutPools: () => LAYOUT.pools,
   switchWorld, switchTimeOfDay, dockAllowed, DN, selectedSeasonNow: () => selectedSeason, selectedVehicleNow: () => selectedVehicle,
@@ -861,7 +864,20 @@ try {
   check('river: no cut away from a crossing, beyond the waterfall or past the downstream end', G.riverCut(rc + 120, hw + 12, true) === 0 && G.riverCut(rc, 60, true) === 0 && G.riverCut(rc, -400, true) === 0);
   const sp = G.samplePath(rc, {}), lat = -(hw + 12), wx = sp.x + sp.nx * lat, wz = sp.z + sp.nz * lat;
   const cut = G.heightFromPath(sp.y, lat, wx, wz, rc), uncut = G.heightFromPath(sp.y, lat, wx, wz);
-  check(`river: ground in the channel drops to the bed, ${G.RIVER_BED} m under the water line (${uncut.toFixed(1)} → ${cut.toFixed(1)})`, Math.abs(cut - (G.baseElevationAt(rc) - G.RIVER_BED)) < 1e-6 && cut < uncut - 1);
+  check(`river: ground in the channel drops to the bed, ${G.RIVER_BED} m under the water line (${uncut.toFixed(1)} → ${cut.toFixed(1)})`, Math.abs(cut - (G.riverDatum(0) - G.RIVER_BED)) < 1e-6 && cut < uncut - 1);
+  { // land lower than the river (a road falling away from the crossing) is banked up, not flooded
+    const water = G.riverDatum(0) + 0.3, sA = rc - (G.RIVER_HALF + G.RIVER_BANK - 1), low = G.riverDatum(0) - 3;
+    const bank = G.heightFromPath(low, -(hw + 12), 0, 0, sA), road = G.heightFromPath(low, 0, 0, 0, sA), far = G.heightFromPath(low, -(hw + 12), 0, 0, rc - 80);
+    check(`river: low ground beside the channel is raised into a bank (${(bank - water).toFixed(2)} m above the water), the road and distant land are left alone`, bank >= water + 0.45 && road < water && far < water);
+  }
+  { // the road never dips under its own river, whatever the gradient through the crossing
+    let worst = 9, n = 0; const seedNow = G.routeSeed();
+    for (const seed of [11, 4242, 90210, 31337]) { G.setSeed(seed);
+      for (let k = 0; k < 40; k++) { const c = G.riverCenter(k), water = G.riverDatum(k) + 0.3; n++;
+        for (let a = -21; a <= 21; a += 3) worst = Math.min(worst, G.elevationAt(c + a) - water); } }
+    check(`river: over ${n} crossings on 4 seeds the road stays above the water across the whole river (least clearance ${worst.toFixed(2)} m)`, worst > 0.3);
+    G.setSeed(seedNow);
+  }
   check('river: scenery and set-pieces keep out of the channel and off the waterfall cliff', G.inRiverZone(rc, -20) && G.inRiverZone(rc, 45) && !G.inRiverZone(rc + 200, -20));
 
   let grown = 0, bad = 0, stable = true; const kinds = new Set();
@@ -884,7 +900,53 @@ try {
     G.fireflyLevel(1, 'summer', 0) === 1 && G.fireflyLevel(0, 'summer', 0) === 0 && G.fireflyLevel(1, 'winter', 0) === 0 && G.fireflyLevel(1, 'summer', 1) === 0 &&
     G.mistLevel(fd, 'summer', 1) > G.mistLevel(G.skyFactors(12, {}), 'summer', 1) && G.mistLevel(fd, 'desert', 2) === 0);
 
-  G.setArtStyle('real'); G.startGame();
+  // mission props never stand in a river: a slot in the channel moves to the far bank
+  let wet = 0, moved = 0;
+  for (let k = 0; k < 6; k++) { const c = G.riverCenter(k); for (const lane of [16, -22, 28, -16]) for (let ds = -30; ds <= 30; ds += 3) {
+    const ps = G.propStation(c + ds, lane, 6); if (ps !== c + ds) moved++;
+    for (const e of [-6, 0, 6]) if (G.inRiverZone(ps + e, lane)) wet++;
+  } }
+  check(`props: ${moved} channel slots moved to the far bank, none left in the water; dry slots untouched`, moved > 50 && wet === 0 && G.propStation(G.riverCenter(0) + 200, 16, 6) === G.riverCenter(0) + 200);
+
+  // drive off the bridge into the river, then out the far bank under power: every vehicle, both sides
+  const place = (s, lat) => { const p = G.samplePath(s, {}); G.State.carX = p.x + p.nx * lat; G.State.carZ = p.z + p.nz * lat; G.State.heading = Math.atan2(p.hx, p.hz); };
+  const fords = [];
+  for (const veh of VEHS) for (const sd of [1, -1]) {
+    G.setVehicle(veh); G.setMode('practice'); G.startGame(); resetKeys(G.keys);
+    const c0 = G.riverCenter(0); G.seatAt(c0 - 40, 0);
+    place(c0 - 4, 0); G.State.speed = 14; G.update(1 / 60);
+    const deckY = G.heightAt(G.State.carX, G.State.carZ);
+    place(c0 - 3, sd * (hw + 6)); G.update(1 / 60);
+    const fell = G.State.jumpY, drop = deckY - G.heightAt(G.State.carX, G.State.carZ), wasFalling = G.State.falling;
+    G.keys.up = true; let slowest = 99, out = -1;
+    for (let i = 0; i < 900 && out < 0; i++) {
+      G.update(1 / 60);
+      if (i > 90) slowest = Math.min(slowest, G.State.speed);
+      const inf = G.nearestPathInfo(G.State.carX, G.State.carZ, {});
+      if (i > 30 && G.riverCut(inf.s, inf.lateral, true) === 0 && G.State.jumpY === 0) out = i;
+    }
+    G.keys.up = false;
+    fords.push({ veh, sd, ok: drop > 3 && fell > 2.5 && wasFalling && G.State.jumpCount === 0 && out > 0 && slowest > 2 && !G.State.falling && Number.isFinite(G.State.carX), out, slowest });
+  }
+  const worst = fords.reduce((a, b) => (b.out > a.out ? b : a));
+  check(`ford: all ${fords.length} vehicle/side runs fall off the deck (no big-air credit), wade and climb out; slowest exit ${worst.veh} in ${(worst.out / 60).toFixed(1)} s`, fords.every(f => f.ok));
+  G.setVehicle('car');
+
+  // a teleport (Live re-sync, the Scenery dock) moves the local frame: the tree line must follow
+  G.setMode('zen'); G.startGame(); for (let i = 0; i < 30; i++) G.update(1 / 60);
+  G.seatAt(140, 15); G.update(1 / 60);
+  { const T = G.VERGE.trees; let n = 0, off = 0;
+    for (let i = 0; T && i < T.r.length; i++) { if (!(T.r[i] > 0)) continue; n++; const d = G.nearestPathInfo(T.x[i], T.z[i], {}).d; if (d < hw + G.TREE_OFF - 0.2 || d > hw + G.TREE_OFF + 2.2) off++; }
+    check(`seat: after a teleport every roadside tree (${n}) stands on the new road's verge (${off} stray)`, n > 20 && off === 0); }
+
+  // frame-rate guard: sustained slow frames ease the effects one step at a time; smooth play and hitches do not
+  { const run = (dt, secs, P) => { let steps = 0; for (let t = 0; t < secs; t += dt) if (G.perfStep(P, dt)) steps++; return steps; };
+    const slow = { avg: 1 / 60, slow: 0, level: 0 }, fine = { avg: 1 / 60, slow: 0, level: 0 }, hitch = { avg: 1 / 60, slow: 0, level: 0 };
+    const first = run(1 / 30, 7, slow), l1 = slow.level, more = run(1 / 30, 30, slow);
+    run(1 / 60, 60, fine); for (let i = 0; i < 50; i++) { G.perfStep(hitch, 0.4); run(1 / 60, 1, hitch); }
+    check(`perf: 30 fps trips the guard once in 7 s (level ${l1}), then once more and never beyond (level ${slow.level}); 60 fps and stalls do not`, first === 1 && l1 === 1 && more === 1 && slow.level === 2 && fine.level === 0 && hitch.level === 0); }
+
+  G.setMode('zen'); G.setArtStyle('real'); G.startGame();
   for (let i = 0; i < 300; i++) G.update(1 / 60);
   check(`art: Realistic (PBR) style is accepted and drives (${G.artStyle()}, s ${G.State.s.toFixed(0)})`, G.artStyle() === 'real' && G.State.s > 20 && Number.isFinite(G.State.carX));
   G.setArtStyle('nope');

@@ -51,6 +51,7 @@ const SHAFT_MASK_SCALE = 0.25;      // the occlusion mask is rendered at a quart
 // Called by setupPost() after bloom and before FXAA.
 function addFinishingPasses(comp, quality) {
   POSTFX.shafts = POSTFX.grade = null;
+  perfReset();
   if (POSTFX.mask) { POSTFX.mask.dispose(); POSTFX.mask = null; }
   if (quality === 'high') {
     POSTFX.mask = new THREE.WebGLRenderTarget(4, 4);          // sized by resizePostFx
@@ -104,7 +105,31 @@ function updatePostFx() {
   S.uniforms.uSun.value.set(sx, sy);
   S.uniforms.uStrength.value = shaftStrength(sx, sy, v.z < 1, f, WX.cur.cloud) * 1.1;
   S.uniforms.uTint.value.copy(sunLight.color);
+  if (PERF.level >= 1) S.uniforms.uStrength.value = 0;     // eased off by the frame-rate guard
   S.enabled = S.uniforms.uStrength.value >= 0.004;      // sun out of view: skip the full-screen pass entirely
+}
+// ----- frame-rate guard (High quality only) ------------------------------------------------
+// High adds two costly extras: the sun shafts (a second, small scene render plus a full-screen
+// pass) and bloom. If the frame rate stays under PERF_FLOOR for PERF_HOLD seconds they are
+// switched off one at a time for the rest of the session; the saved quality setting is not
+// touched, and changing quality in the menu re-arms the guard.
+const PERF_FLOOR = 42, PERF_HOLD = 4;
+const PERF = { avg: 1 / 60, slow: 0, level: 0 };
+function perfReset() { PERF.avg = 1 / 60; PERF.slow = 0; PERF.level = 0; }
+// Pure: feed one real frame time (s); returns true when the level has just stepped up.
+function perfStep(P, dt) {
+  if (P.level >= 2 || dt <= 0 || dt > 0.25) return false;        // 0.25 s+ is a hitch or a tab switch, not a frame rate
+  P.avg += (dt - P.avg) * 0.05;
+  if (P.avg > 1 / PERF_FLOOR) P.slow += dt; else P.slow = Math.max(0, P.slow - dt * 2);
+  if (P.slow < PERF_HOLD) return false;
+  P.level++; P.slow = 0; P.avg = 1 / 60;
+  return true;
+}
+function perfGuard(dt) {
+  if (Settings.quality !== 'high' || !postReady || !State.running || State.paused) return;
+  if (!perfStep(PERF, dt)) return;
+  if (PERF.level >= 2 && bloomPass) bloomPass.enabled = false;
+  showToast('Graphics eased', PERF.level === 1 ? 'Sun shafts off to keep the drive smooth' : 'Glow off to keep the drive smooth');
 }
 function resizePostFx(w, h) { if (POSTFX.mask) POSTFX.mask.setSize(Math.max(2, Math.round(w * SHAFT_MASK_SCALE)), Math.max(2, Math.round(h * SHAFT_MASK_SCALE))); }
 

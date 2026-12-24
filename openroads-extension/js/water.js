@@ -41,7 +41,7 @@ const WATER_FRAG = `#include <color_fragment>
     diffuseColor.a = mix(diffuseColor.a, 1.0, 0.25 + fres * 0.75);
     if (uOpt.y > 0.5) {
       float e = uOpt.y < 1.5 ? min(vWuv.y, 1.0 - vWuv.y) * uSize.y : (1.0 - length(vWuv - 0.5) * 2.0) * uSize.x * 0.5;
-      float foam = smoothstep(1.3 + rip * 1.6, 0.15, e) * (0.45 + 0.55 * wNoise(wp * 1.9 - fl * 1.3));
+      float foam = smoothstep(uOpt.y < 1.5 ? 3.2 + rip * 1.6 : 1.3 + rip * 1.6, uOpt.y < 1.5 ? 1.6 : 0.15, e) * (0.45 + 0.55 * wNoise(wp * 1.9 - fl * 1.3));
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), foam * 0.85);
       diffuseColor.a = mix(diffuseColor.a, 1.0, foam);
     }
@@ -110,6 +110,17 @@ function buildWaterfall(g, riverHex) {
     waterMat(riverHex, { mode: 'uv', size: [FALL_W, FALL_H + 0.9], flow: [0, -3.2], fall: true, opacity: 0.9, glint: 0.1 }));
   sheet.rotation.y = Math.PI / 2; sheet.position.set(FALL_X + 0.4, (FALL_H - 0.9) / 2 + 0.02, 0); g.add(sheet);
   return [FALL_X + 1.6, 0.5, 0];
+}
+
+// Coast: the river cannot reach the sea at its own level (the beach falls away below it), so
+// it ends at a stone weir across the mouth and spills down the seaward face.
+function buildWeir(g, riverHex, wide, stone) {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(1.4, 9, wide - 1), stone);
+  wall.position.set(RIVER_MOUTH + 0.6, 0.3 + 0.25 - 4.5, 0); wall.castShadow = true; g.add(wall);
+  if (!waterOn()) return;
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(9, 6),
+    waterMat(riverHex, { mode: 'uv', size: [9, 6], flow: [0, -3.2], fall: true, opacity: 0.9, glint: 0.1 }));
+  sheet.rotation.y = Math.PI / 2; sheet.position.set(RIVER_MOUTH + 1.36, 0.3 + 0.3 - 3, 0); g.add(sheet);
 }
 
 // Called from update() with the ground height under the car: below the river surface the

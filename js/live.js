@@ -53,6 +53,8 @@ function seatAt(s, speed) {
   layoutSeat(sCar);
   const sp = samplePath(sCar);
   State.s = sCar; _npiHintS = sCar;
+  rebaseCount++;                                        // the local frame moved: everything laid in world coords (verge, undergrowth, bridges, particles) must re-lay
+  State._baseY = undefined; State.falling = false;      // a teleport is not a fall
   State.carX = sp.x; State.carZ = sp.z; State.heading = Math.atan2(sp.hx, sp.hz);
   State.speed = speed; State.vx = sp.hx * speed; State.vz = sp.hz * speed;
   if (vehicleGroup) vehicleGroup.position.set(sp.x, sp.y, sp.z);

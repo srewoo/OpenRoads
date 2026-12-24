@@ -105,7 +105,7 @@ function makeMountain(S) {
 function makeLakeSet(S) {
   const g = new THREE.Group(), frozen = selectedSeason === 'winter';
   const water = new THREE.Mesh(sGeo('CircleGeometry', 26, 28), frozen ? sMat(0xcfe3ef, { transparent: true, opacity: 0.88 })
-    : waterSurface(0x5fa8d6, { opacity: 0.88, mode: 'uv', size: [52, 52], edge: 'rim', flow: [0.3, 0.18] }));
+    : waterSurface(0x3585bd, { opacity: 0.9, mode: 'uv', size: [52, 52], edge: 'rim', flow: [0.3, 0.18] }));
   water.rotation.x = -Math.PI / 2; water.position.y = 0.08; g.add(water);
   const shore = new THREE.Mesh(sGeo('RingGeometry', 26, 29, 28), sMat(new THREE.Color(S.ground).offsetHSL(0, -0.1, 0.08).getHex()));
   shore.rotation.x = -Math.PI / 2; shore.position.y = 0.06; g.add(shore);

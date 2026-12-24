@@ -50,7 +50,7 @@ const PIECES = {
   turbine:   { n: 7,  gap: 110, off: [55, 120],  foot: 4,  w: { farmland: .4, countryside: .25, highlands: .35 } },
   grove:     { n: 12, gap: 55,  off: [14, 45],   foot: 9,  pad: 7, w: { forest: .85, highlands: .25, lakeside: .25, countryside: .12 } },
   mountain:  { n: 10, gap: 130, off: [175, 240], foot: 75, w: { highlands: .95, forest: .35, lakeside: .35, countryside: .12, farmland: .08 } },
-  lakeset:   { n: 3,  gap: 400, off: [44, 62],   foot: 32, pad: 31, w: { lakeside: .7 } },
+  lakeset:   { n: 3,  gap: 400, off: [52, 66],   foot: 32, pad: 31, level: true, w: { lakeside: .7 } },
   cropfield: { n: 8,  gap: 85,  off: [28, 48],   foot: 22, pad: 21, w: { farmland: .8, countryside: .15 } },
   campsite:  { n: 3,  gap: 280, off: [15, 21],   foot: 5,  pad: 5, w: { forest: .4, lakeside: .35, highlands: .15 } }
 };
@@ -60,6 +60,21 @@ const PAD_BEHIND = 300;   // pads outlive their piece until past the terrain gri
 const PAD_FADE = 12;
 const LAYOUT = { group: null, pools: {}, cursor: {}, signs: [], signCursor: 0, regionK: null, pads: [] };
 
+// Lakes need level ground, not just smooth ground: the land beside a sloping road tilts with
+// it, which buried one shore and left the other hanging. Pads that carry a `level` pull the
+// ground to that height; k (0 in the road corridor → 1 well clear of it) keeps the road and
+// its verge untouched.
+function padLevel(h, x, z, k) {
+  const P = LAYOUT.pads; if (!P.length || k <= 0) return h;
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i]; if (p.level === undefined) continue;
+    const dx = x - p.x, dz = z - p.z, R = p.r + PAD_FADE, d2 = dx * dx + dz * dz;
+    if (d2 >= R * R) continue;
+    const d = Math.sqrt(d2), t = d <= p.r ? 0 : (d - p.r) / PAD_FADE, f = 1 - t * t * (3 - 2 * t);
+    return h + (p.level - h) * f * Math.min(1, k * 2.5);
+  }
+  return h;
+}
 // Terrain relief attenuation (0 = flat) near layout pads, in LOCAL coords. Called by bumpAt,
 // so the rendered terrain, heightAt and heightFromPath all agree (car drives the same ground).
 function padAtten(x, z) {
@@ -175,8 +190,8 @@ function spawnCell(kind, c) {
   placePiece(it, s, side, off, lhash(c, ki + 200));
   if (P.foot && !clearOfRoad(it, P.foot)) { deactivate(it); return; }
   if (P.pad) {                                            // flatten the ground, then re-seat on it
-    LAYOUT.pads.push({ x: it.x, z: it.z, r: P.pad, s });
     const sp = samplePath(s, _sp);
+    LAYOUT.pads.push({ x: it.x, z: it.z, r: P.pad, s, level: P.level ? sp.y : undefined });
     it.mesh.position.y = heightFromPath(sp.y, side * off, it.x, it.z, s) - (it.mesh.userData.sink || 0);
   }
   restylePiece(it, c);

@@ -143,13 +143,13 @@ function emitSpray(dt, lit) {
 function emitMist(dt, fog, lit) {
   const n = MIST_N[Settings.quality] || 0, lvl = mistLevel(DN.f, selectedSeason, WX.cur.fogMul);
   if (!n || lvl < 0.05 || !fog) return;
-  ATMOS.mistT -= dt; if (ATMOS.mistT > 0) return; ATMOS.mistT = 9 / n;
-  const s = State.s + 20 + vfxRand() * 200, side = vfxRand() < 0.5 ? -1 : 1, lat = side * (ROAD_WIDTH / 2 + 5 + vfxRand() * 42);
+  ATMOS.mistT -= dt; if (ATMOS.mistT > 0) return; ATMOS.mistT = 7 / n;
+  const s = State.s + 30 + vfxRand() * 220, side = vfxRand() < 0.5 ? -1 : 1, lat = side * (ROAD_WIDTH / 2 + 6 + vfxRand() * 36);
   if (LOC.seaOn && lat < 0) return;
   const sp = samplePath(s, _asp), x = sp.x + sp.nx * lat, z = sp.z + sp.nz * lat;
   const y = heightFromPath(sp.y, lat, x, z, s) + 0.9, k = 0.55 + 0.45 * lit;
-  puff(ATMOS.soft, x, y, z, 0.35, 0.03, 0.2, 11 + vfxRand() * 8, 0.5, 0.13 * lvl,
-    9, Math.min(1, fog.r * 1.15 + 0.08) * k, Math.min(1, fog.g * 1.15 + 0.08) * k, Math.min(1, fog.b * 1.15 + 0.08) * k);
+  puff(ATMOS.soft, x, y, z, 0.35, 0.03, 0.2, 12 + vfxRand() * 9, 0.4, 0.55 * lvl,
+    16, Math.min(1, fog.r * 1.25 + 0.22) * k, Math.min(1, fog.g * 1.25 + 0.22) * k, Math.min(1, fog.b * 1.25 + 0.24) * k);
 }
 // Fireflies keep a station on the path (arc-length, lateral, height) and wander round it;
 // one that falls behind the car is re-seated ahead.

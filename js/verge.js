@@ -101,8 +101,11 @@ function ringSlot(L, idx) { return ((idx % L.n) + L.n) % L.n; }
 function ringUpdate(L, force) {
   const a = Math.floor((State.s - L.back) / L.gap), b = Math.floor((State.s + L.fwd) / L.gap);
   if (force || L.hi < L.lo || a > L.hi || b < L.lo) {
-    for (let i = a; i <= b; i++) L.place(i, ringSlot(L, i));
-    L.lo = a; L.hi = b; return true;
+    // every slot, including the few spares beyond the window: a spare left alone would keep
+    // an instance from the old layout (visible as a stray tree or wall after a teleport)
+    const last = a + L.n - 1;
+    for (let i = a; i <= last; i++) L.place(i, ringSlot(L, i));
+    L.lo = a; L.hi = last; return true;
   }
   let changed = false;
   while (L.hi < b) { L.hi++; L.place(L.hi, ringSlot(L, L.hi)); changed = true; }

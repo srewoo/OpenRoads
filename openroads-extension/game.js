@@ -540,7 +540,7 @@ function applyArtStyle() {
   if (renderer) {
     // Flat colours want literal output — ACES desaturates them; toon banding doesn't.
     renderer.toneMapping = flat ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = flat ? 1.0 : 1.1;
+    renderer.toneMappingExposure = flat ? 1.0 : (isReal() ? 0.95 : 1.1);   // PBR ground reads pale at the cel exposure
   }
   if (scene) { buildWorld(); buildVehicle(); }
 }
@@ -732,23 +732,55 @@ function elevationAt(s) { return baseElevationAt(s) + riverHumpAt(s); }
 // in _riverBed. The deck itself is not cut for physics (you drive across); render = true cuts
 // under it too, so the terrain mesh shows water passing beneath the bridge.
 const RIVER_HALF = 13, RIVER_BANK = 11, RIVER_BED = 1.0, RIVER_UP = 34, RIVER_DOWN = 150;
-let _riverBed = 0;
-function riverCut(s, lat, render) {
-  const k = Math.round(s / RIVER_SPACING - 0.5);
-  let f = 0;
-  for (let j = k - 1; j <= k + 1 && !f; j++) {
-    const c = riverCenter(j), a = Math.abs(s - c);
-    if (a >= RIVER_HALF + RIVER_BANK) continue;
-    f = a <= RIVER_HALF ? 1 : 1 - (a - RIVER_HALF) / RIVER_BANK;
-    f = f * f * (3 - 2 * f);
-    _riverBed = baseElevationAt(c) - RIVER_BED;
+const RIVER_MOUTH = 20;        // coast: the river ends at a weir this far seaward of the centreline
+let _riverBed = 0, _riverLevee = 0;
+// Height the river at crossing k is measured from: the LOWEST the road's own grade gets within
+// the crossing, not its height at the centre. On a gradient the centre is higher than one
+// approach, and a river levelled to it lay across the tarmac on the low side.
+const _datum = new Map();
+function riverDatum(k) {
+  const key = ROUTE_SEED + ':' + ROUTE.elevAmp + ':' + LOC.key + ':' + k;
+  let d = _datum.get(key);
+  if (d === undefined) {
+    const c = riverCenter(k); d = Infinity;
+    for (let a = -30; a <= 30; a += 6) d = Math.min(d, baseElevationAt(c + a));
+    if (_datum.size > 64) _datum.clear();
+    _datum.set(key, d);
   }
-  if (!f) return 0;
-  if (!render && Math.abs(lat) <= ROAD_WIDTH / 2 + 0.7) return 0;
-  const down = LOC.seaOn ? 16 : RIVER_DOWN;
-  if (lat > RIVER_UP) f *= Math.max(0, 1 - (lat - RIVER_UP) / 5);
-  else if (lat < -down) f *= Math.max(0, 1 - (-lat - down) / 10);
-  return f;
+  return d;
+}
+// Also leaves _riverLevee (0..1): along the top of each bank the ground is held at least half
+// a metre above the water, because the river surface is level while the land beside a
+// sloping road is not, and low ground would otherwise sit under a floating sheet of water.
+const LEVEE_OUT = 10;
+function riverCut(s, lat, render) {
+  const k = Math.round(s / RIVER_SPACING - 0.5), span = RIVER_HALF + RIVER_BANK;
+  let f = 0, lev = 0;
+  _riverLevee = 0;
+  for (let j = k - 1; j <= k + 1; j++) {
+    const c = riverCenter(j), a = Math.abs(s - c);
+    if (a >= span + LEVEE_OUT) continue;
+    if (a < span) { f = a <= RIVER_HALF ? 1 : 1 - (a - RIVER_HALF) / RIVER_BANK; f = f * f * (3 - 2 * f); }
+    lev = a < RIVER_HALF + 5 ? 0 : (a < RIVER_HALF + 8 ? (a - RIVER_HALF - 5) / 3 : (a < span ? 1 : 1 - (a - span) / LEVEE_OUT));
+    _riverBed = riverDatum(j) - RIVER_BED;
+    break;
+  }
+  if (!f && !lev) return 0;
+  const ad = Math.abs(lat);
+  if (!render && ad <= ROAD_WIDTH / 2 + 0.7) return 0;
+  const down = LOC.seaOn ? RIVER_MOUTH - 2 : RIVER_DOWN;
+  let side = 1;
+  if (lat > RIVER_UP) side = Math.max(0, 1 - (lat - RIVER_UP) / 5);
+  else if (lat < -down) side = Math.max(0, 1 - (-lat - down) / 10);
+  if (ad > ROAD_WIDTH / 2 + 2.5) _riverLevee = lev * side;       // never under the road or its shoulder
+  return f * side;
+}
+// Apply the channel (and its levee) to a ground height.
+function riverGround(h, s, lat, render) {
+  const cut = riverCut(s, lat, render);
+  if (cut > 0) h += (_riverBed - h) * cut;
+  if (_riverLevee > 0) { const top = _riverBed + RIVER_BED + 0.8; if (h < top) h += (top - h) * _riverLevee; }
+  return h;
 }
 function bumpAt(x, z) {        // off-road terrain relief (grows away from the road)
   const pad = padAtten(x, z);     // flat ground under lakes / barns / fields (local coords)
@@ -872,9 +904,9 @@ function heightAt(x, z) {
   const corridor = ROAD_WIDTH / 2 + 9, blend = 24;   // > one terrain cell (low = 10.7 m) past the road edge
   let k = info.d <= corridor ? 0 : (info.d >= corridor + blend ? 1 : (info.d - corridor) / blend);
   // trench the corridor 0.18 m below the road so the ribbon always covers terrain
-  let h = info.y - 0.18 * (1 - k) + bumpAt(x, z) * k;
-  const lat = info.lateral < 0 ? -info.d : info.d, cut = riverCut(info.s, lat, false);
-  if (cut > 0) h += (_riverBed - h) * cut;
+  let h = padLevel(info.y - 0.18 * (1 - k) + bumpAt(x, z) * k, x, z, k);
+  const lat = info.lateral < 0 ? -info.d : info.d;
+  h = riverGround(h, info.s, lat, false);
   return LOC.seaOn ? seaGround(h, lat) : h;
 }
 // O(1) ground height for a point whose centerline elevation (yc) and perpendicular
@@ -887,8 +919,8 @@ function heightFromPath(yc, lat, x, z, s, render) {
   const lateralDist = lat < 0 ? -lat : lat;
   const corridor = ROAD_WIDTH / 2 + 9, blend = 24;   // > one terrain cell (low = 10.7 m) past the road edge
   const k = lateralDist <= corridor ? 0 : (lateralDist >= corridor + blend ? 1 : (lateralDist - corridor) / blend);
-  let h = yc - 0.18 * (1 - k) + bumpAt(x, z) * k;
-  if (s !== undefined) { const cut = riverCut(s, lat, render); if (cut > 0) h += (_riverBed - h) * cut; }
+  let h = padLevel(yc - 0.18 * (1 - k) + bumpAt(x, z) * k, x, z, k);
+  if (s !== undefined) h = riverGround(h, s, lat, render);
   return LOC.seaOn ? seaGround(h, lat) : h;
 }
 
@@ -904,14 +936,17 @@ function initThree() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  // Correct gamma (r128 defaults to LinearEncoding, which reads washed/dark) plus a
-  // gentle ACES curve. ACES tone-maps highlights, so the toon bands stay vivid without
-  // the additive sun+ambient+hemi sum clipping to white. Exposure nudged up to keep the
-  // overall brightness the per-season lighting was originally tuned for.
-  renderer.outputEncoding = THREE.sRGBEncoding;
+  // A gentle ACES curve: it tone-maps highlights, so the toon bands stay vivid without the
+  // additive sun+ambient+hemi sum clipping to white.
+  // Output stays LINEAR on purpose. Medium and High draw through the composer, whose render
+  // target is linear and whose last pass copies it to the screen as is; every palette in the
+  // game was tuned to that. Asking for sRGB here only ever applied to Low (the one tier that
+  // draws straight to the screen), which made Low look washed out next to the others.
+  renderer.outputEncoding = THREE.LinearEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.1;
   if (Settings.artStyle === 'flat') { renderer.toneMapping = THREE.NoToneMapping; renderer.toneMappingExposure = 1.0; }
+  if (Settings.artStyle === 'real') renderer.toneMappingExposure = 0.95;
   document.getElementById('game').appendChild(renderer.domElement);
 
   // Lights
@@ -1100,8 +1135,8 @@ function buildWorld() {
   } else if (isReal()) {
     // PBR: the sky environment map (js/craft.js updateEnvMap) supplies most of the fill, so
     // the flat ambient terms drop right back and the sun does the modelling.
-    sunLight.intensity = S.sunInt * 1.2;
-    ambLight.intensity = S.ambInt * 0.12;
+    sunLight.intensity = S.sunInt * 1.1;
+    ambLight.intensity = S.ambInt * 0.1;
     hemiLight.intensity = 0.16;
   } else {
     // Toon shading already supplies the banding, so total light must stay near 1.0 —
@@ -1451,7 +1486,7 @@ function buildBridges(S) {
   const pier = MAT.matte(0xa9a394);
   // The river rises at a waterfall upstream (local -X, js/water.js) and runs to +X; on the
   // coast it stops short of the beach (local +X is the seaward side).
-  const x0 = FALL_X, x1 = LOC.seaOn ? 18 : RIVER_DOWN + 6, rw = x1 - x0, rx = (x0 + x1) / 2, wide = (RIVER_HALF + 5) * 2;
+  const x0 = FALL_X, x1 = LOC.seaOn ? RIVER_MOUTH : RIVER_DOWN + 6, rw = x1 - x0, rx = (x0 + x1) / 2, wide = (RIVER_HALF + 7.5) * 2;   // edges tuck under the banks
   for (let i = 0; i < 3; i++) {
     const g = new THREE.Group();
     // river water crossing perpendicular to the road (long in local X), below deck
@@ -1459,6 +1494,7 @@ function buildBridges(S) {
       waterSurface(RIVER_HEX, { opacity: 0.9, mode: 'uv', size: [rw, wide], flow: [1.2, 0], edge: 'band' }));
     riv.rotation.x = -Math.PI / 2; riv.position.set(rx, 0.3, 0); g.add(riv);
     g.userData.fallBase = buildWaterfall(g, RIVER_HEX);
+    if (LOC.seaOn) buildWeir(g, RIVER_HEX, wide, pier);         // coast: the river spills onto the beach (js/water.js)
     // deck + parapets: one mesh re-shaped to the road each time the bridge moves to a new
     // river (fitBridge), so it follows the hump, the gradient and the bend exactly
     const geo = new THREE.BufferGeometry();
@@ -1475,8 +1511,10 @@ function buildBridges(S) {
 }
 // Deck cross-section, as [lateral offset beyond the road edge (signed by side), height above
 // the road]: outer face, parapet top, inner face, then across under the tarmac.
-const BRIDGE_SECTION = [[-0.75, -0.8, -1], [-0.75, 0.85, -1], [-0.35, 0.85, -1], [-0.35, -0.12, -1],
-                        [0.35, -0.12, 1], [0.35, 0.85, 1], [0.75, 0.85, 1], [0.75, -0.8, 1]];
+// The slab under the tarmac sits well below it: the road banks in bends, and a slab hugging
+// the surface poked through on the low side.
+const BRIDGE_SECTION = [[-0.75, -1.1, -1], [-0.75, 0.85, -1], [-0.35, 0.85, -1], [-0.35, -0.5, -1],
+                        [0.35, -0.5, 1], [0.35, 0.85, 1], [0.75, 0.85, 1], [0.75, -1.1, 1]];
 const BRIDGE_ROWS = 17, BRIDGE_SPAN = RIVER_HALF + RIVER_BANK;
 function fitBridge(g, c) {
   const pos = g.userData.deck.geometry.attributes.position, P = pos.array, hw = ROAD_WIDTH / 2;
@@ -1498,7 +1536,7 @@ function fitBridge(g, c) {
   }
   pos.needsUpdate = true; g.userData.deck.geometry.computeVertexNormals();
   for (const pil of g.userData.piers) {                       // piers from the river bed up to the deck
-    const sp = samplePath(c + pil.userData.z, _sp), top = sp.y - 0.8 - g.position.y, bot = -RIVER_BED - 0.4;
+    const sp = samplePath(c + pil.userData.z, _sp), top = sp.y - 1.1 - g.position.y, bot = -RIVER_BED - 0.4;
     const wx = sp.x - g.position.x, wz = sp.z - g.position.z;
     pil.position.set(wx * cs - wz * sn, (top + bot) / 2, wx * sn + wz * cs);
     pil.scale.y = Math.max(0.1, top - bot);
@@ -1514,7 +1552,7 @@ function updateBridges() {
     if (c < from || c > to) continue;
     const sp = samplePath(c, _sp), g = bridges[idx++];
     g.visible = true;
-    g.position.set(sp.x, baseElevationAt(c), sp.z);
+    g.position.set(sp.x, riverDatum(k), sp.z);
     g.rotation.y = Math.atan2(sp.hx, sp.hz);
     const key = k + ':' + rebaseCount + ':' + ROUTE_SEED;
     if (g.userData.k !== key) { g.userData.k = key; fitBridge(g, c); }
@@ -1784,7 +1822,7 @@ function makeScenicProp(kind, S) {
   } else if (kind === 'lake') {
     const lr = 7 + Math.random() * 5;
     const water = new THREE.Mesh(sGeo('CircleGeometry', lr, 22),
-      waterSurface(0x73b6d6, { opacity: 0.82, mode: 'uv', size: [lr * 2, lr * 2], edge: 'rim', flow: [0.25, 0.15] }));
+      waterSurface(0x3f8fc4, { opacity: 0.88, mode: 'uv', size: [lr * 2, lr * 2], edge: 'rim', flow: [0.25, 0.15] }));
     water.rotation.x = -Math.PI / 2; water.position.y = 0.06; g.add(water);
   } else if (kind === 'stall') {
     // roadside market stall — striped awning, goods on the counter (smashable)
@@ -1970,7 +2008,7 @@ function makeProp(type, S) {
     radius = 3.6;
   } else if (type === 'pond') {
     const water = new THREE.Mesh(new THREE.CircleGeometry(6.5, 28),
-      waterSurface(0x6fb4d8, { opacity: 0.82, mode: 'uv', size: [13, 13], edge: 'rim', flow: [0.25, 0.15] }));
+      waterSurface(0x3f8fc4, { opacity: 0.88, mode: 'uv', size: [13, 13], edge: 'rim', flow: [0.25, 0.15] }));
     water.rotation.x = -Math.PI / 2; water.position.y = 0.04; g.add(water);
     const rim = new THREE.Mesh(new THREE.RingGeometry(6.5, 7.4, 28),
       MAT.matte(S.groundEdge));
@@ -2008,14 +2046,26 @@ function makeProp(type, S) {
 }
 
 // place each prop at (arc-length s, lateral lane) in world space, sat on terrain
+// A mission prop whose slot falls in a river channel (or on the waterfall cliff) is stood on
+// the far bank instead: s is moved just past the channel, clear of the prop's own radius.
+function propStation(s, lane, radius) {
+  const k = Math.round(s / RIVER_SPACING - 0.5);
+  for (let j = k - 1; j <= k + 1; j++) {
+    const c = riverCenter(j), reach = RIVER_HALF + RIVER_BANK + radius + 2;
+    if (Math.abs(s - c) < reach && inRiverZone(c, lane)) return c + reach;
+  }
+  return s;
+}
 function placeProp(o) {
-  const sp = samplePath(o.s, _sp);
+  const onRoadProp = o.type === 'cones', ps = onRoadProp ? o.s : propStation(o.s, o.lane, o.radius);
+  const sp = samplePath(ps, _sp);
+  o.ps = ps;
   const wx = sp.x + sp.nx * o.lane;
   const wz = sp.z + sp.nz * o.lane;
   const onRoad = o.type === 'cones';
   // |o.lane| is the perpendicular distance from the centerline at o.s; reuse it instead
   // of a full nearestPathInfo scan (placeProp runs every frame for each prop).
-  const wy = onRoad ? sp.y : heightFromPath(sp.y, o.lane, wx, wz, o.s);
+  const wy = onRoad ? sp.y : heightFromPath(sp.y, o.lane, wx, wz, ps);
   o.mesh.position.set(wx, wy, wz);
   o.head = Math.atan2(sp.hx, sp.hz);
   o.mesh.rotation.y = o.head;
@@ -2083,8 +2133,8 @@ function updateInteractables(dt) {
 
   interactables.forEach(o => {
     // recycle behind the player (arc-length based)
-    if (o.s < State.s - 45) {
-      o.s += span;
+    if ((o.ps === undefined ? o.s : o.ps) < State.s - 45) {
+      o.s += span; o.ps = undefined;
       o.hit = false; o.broken = false; o.breakT = 0;
       o.mesh.scale.set(1, 1, 1); o.mesh.rotation.set(0, 0, 0); o.mesh.visible = true;
       if (o.type === 'cones' && o.mesh.userData.cones) {
@@ -3127,7 +3177,7 @@ function update(dt) {
     else State.hold70 = 0;
     updateMissionProgress();
     // big air: must clear a genuine height off a ramp
-    if (State.jumpY > 2.4) Missions.complete('jump');
+    if (State.jumpY > 2.4 && !State.falling) Missions.complete('jump');
     // emergency stop: reached 80+ km/h, then braked to a standstill with Space
     if (kmh > 80) State.wasMoving = true;
     if (State.wasMoving && keys.brake && Math.abs(State.speed) < 0.4) {
@@ -3147,7 +3197,7 @@ function update(dt) {
     if (State.offRoadDist >= 400) Missions.complete('offroad400');
     if (State.distance >= 3000) Missions.complete('dist3k');
     if (Progress.coins - (State._coinsStart || 0) >= 250) Missions.complete('coins250');
-    if (State.airborne && !State._wasAir) State.jumpCount++;
+    if (State.airborne && !State._wasAir && !State.falling) State.jumpCount++;
     State._wasAir = State.airborne;
     if (State.jumpCount >= 2) Missions.complete('bigair2');
   }
@@ -3158,6 +3208,13 @@ function update(dt) {
   const fy = heightAt(State.carX + dir.x * L, State.carZ + dir.z * L);
   const ry = heightAt(State.carX - dir.x * L, State.carZ - dir.z * L);
   const baseY = Math.max(cy, (fy + ry) / 2);          // never dip below a crest
+  // Driving off a bridge deck: the ground under the car drops several metres in one frame.
+  // Turn that into a fall under gravity rather than a snap down to the river bed. It is not
+  // a jump, so it earns no big-air credit (State.falling).
+  const drop = State._baseY === undefined ? 0 : State._baseY - baseY;
+  if (drop > 1.2 && riverCut(State.s, 0, true) > 0) { State.jumpY += drop; State.falling = true; }
+  else if (State.jumpY === 0) State.falling = false;
+  State._baseY = baseY;
   seaDrive(cy, dt);                                   // coast: wading drags + sprays
   riverDrive(cy, dt);                                 // fording a river does the same (js/water.js)
   updateCarLights(dt);
@@ -4178,7 +4235,8 @@ function animate() {
   // frame just gets clamped to the 0.05 cap below rather than a huge catch-up step.
   if (document.hidden) return;
   pollGamepad();
-  const dt = Math.min(0.05, clock.getDelta());
+  const frame = clock.getDelta(), dt = Math.min(0.05, frame);
+  perfGuard(frame);              // High only: eases the costliest effects if the frame rate sags (js/postfx.js)
   if (State.running && !State.paused) {
     update(dt);
   } else {
@@ -4646,7 +4704,7 @@ function startGame() {
   State.prevSpeed = 0; State.pitchS = 0; State.rollS = 0; State.suspComp = 0; State.suspVel = 0;
   State._lastCoinD = 0;
   ROUTE_SEED = Math.floor(Math.random() * 1e6);   // a fresh, varied route every run
-  State.jumpY = 0; State.vy = 0; State.airborne = false;
+  State.jumpY = 0; State.vy = 0; State.airborne = false; State.falling = false; State._baseY = undefined;
   State.hold70 = 0; State.pondTime = 0; State.reverseDist = 0;
   State.launchT = 0; State.driftDist = 0; State._driftReward = 0;
   State.touchSteer = null; State.touchThrottle = null;
