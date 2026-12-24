@@ -23,11 +23,18 @@ const VEHICLES = {
     smashMs: 50 / 3.6, dmgMult: 1.4, smashCoins: 6    // fragile: hurts more, smashing pays less
   },
   truck: {
-    name: 'Big Rig', icon: '🚛', desc: 'Optimus-style hauler',
-    maxSpeed: 160, accel: 8.5, grip: 1.3, mass: 2.4, len: 3.0, turn: 1.25,
+    name: 'Pickup', icon: '🛻', desc: 'Heavy, tough, shrugs off hits',   // key stays 'truck' (saved unlocks)
+    maxSpeed: 160, accel: 8.5, grip: 1.3, mass: 2.4, len: 2.5, turn: 1.25,   // len 2.5 → the pickup model is 5.5 m long
     wheel: { r: 0.68, offX: 1.3, offZ: 2.5 }, engine: 'low',
     brake: 55, suspK: 140, suspD: 20,  // heavy, stiff, longer to haul down
     smashMs: 35 / 3.6, dmgMult: 0.5, smashCoins: 15   // plows through at lower speed, shrugs off hits
+  },
+  coupe: {
+    name: 'Sports Coupe', icon: '🚗', desc: 'Low, quick and planted',
+    maxSpeed: 250, accel: 16, grip: 1.2, mass: 0.9, len: 2.0, turn: 1.8,
+    wheel: { r: 0.46, offX: 0.98, offZ: 1.5 }, engine: 'mid',
+    brake: 70, suspK: 115, suspD: 16,  // firm ride, strong brakes
+    smashMs: 50 / 3.6, dmgMult: 1.15, smashCoins: 10  // quickest of the set, a little fragile
   }
 };
 
@@ -50,10 +57,19 @@ function toonRamp() {
 // Chosen in Settings and persisted; every surface flows through surf() so one toggle
 // reskins the whole world.
 function isFlat() { return typeof Settings !== 'undefined' && Settings.artStyle === 'flat'; }
+function isReal() { return typeof Settings !== 'undefined' && Settings.artStyle === 'real'; }
+// opts: map, transparent, opacity, vertexColors, and for the Realistic (PBR) style rough /
+// metal (0..1) and stone (adds the coursed-stone normal map, js/craft.js).
 function surf(color, opts) {
   opts = opts || {};
   const o = { color: color, transparent: !!opts.transparent, opacity: opts.opacity == null ? 1 : opts.opacity };
   if (opts.map) o.map = opts.map;
+  if (opts.vertexColors) o.vertexColors = true;
+  if (isReal()) {
+    o.roughness = opts.rough == null ? 0.82 : opts.rough; o.metalness = opts.metal || 0;
+    if (opts.stone) { o.normalMap = stoneMaps().normalMap; o.normalScale = new THREE.Vector2(0.9, 0.9); }
+    return new THREE.MeshStandardMaterial(o);
+  }
   if (isFlat()) {
     // r128: only Phong/Standard honour flatShading (Lambert shades per-vertex and warns).
     // Phong with no specular reads as a matte, truly faceted low-poly surface.
@@ -64,21 +80,21 @@ function surf(color, opts) {
   return new THREE.MeshToonMaterial(o);
 }
 const MAT = {
-  paint:  (c) => surf(c),
-  matte:  (c) => surf(c),
-  chrome: () => surf(0xd2d7dd),
-  glass:  () => surf(0x2c3e4c, { transparent: true, opacity: 0.82 }),
-  tire:   () => surf(0x1b1e23),
-  dark:   () => surf(0x2a2d33),
+  paint:  (c) => surf(c, { rough: 0.34, metal: 0.45 }),
+  matte:  (c) => surf(c, { rough: 0.8 }),
+  chrome: () => surf(0xd2d7dd, { rough: 0.16, metal: 1 }),
+  glass:  () => surf(0x2c3e4c, { transparent: true, opacity: 0.82, rough: 0.06, metal: 0.3 }),
+  tire:   () => surf(0x1b1e23, { rough: 0.96 }),
+  dark:   () => surf(0x2a2d33, { rough: 0.6, metal: 0.2 }),
   light:  (c) => new THREE.MeshBasicMaterial({ color: c }),
   // ground/terrain & scenery
-  land:   (c) => surf(c)
+  land:   (c) => surf(c, { rough: 0.95 })
 };
 
 // Cheap "ink outline" for the hero vehicle: a slightly inflated back-face shell.
 const OUTLINE_INK = 0x1b1d23;
 function addVehicleOutline() {
-  if (isFlat()) return;            // flat low-poly look reads cleaner with no ink outline
+  if (isFlat() || isReal()) return;   // ink outlines belong to the cel look only
   if (!vehicleGroup || typeof vehicleGroup.clone !== 'function') return;
   const shell = vehicleGroup.clone(true);
   const ink = new THREE.MeshBasicMaterial({ color: OUTLINE_INK, side: THREE.BackSide });
@@ -100,10 +116,17 @@ function addVehicleOutline() {
 // replaces the procedural body (toon-converted, autoscaled, grounded); otherwise the
 // procedural model stays. Async + guarded, so the game never blocks or breaks.
 // Cohesive CC0 low-poly set (Kenney cars/truck + CC0 bike) — one consistent style.
+// Optional model per vehicle, replacing the procedural build once loaded. Plain (uncompressed)
+// GLB only: no Draco decoder is bundled, so a Draco-compressed file fails to load.
+// The Chopper has no model: it is built in code. All three files are CC0:
+// one author, one low-poly style (Quaternius, via Poly Pizza):
+//   car.glb    "Sports Car"   poly.pizza/m/1mkmFkAz5v  (plain white body: takes every livery)
+//   truck.glb  "Pickup Truck" poly.pizza/m/qn4grQgHm8
+//   coupe.glb  "Sports Car"   poly.pizza/m/Gzj704DXdr
 const GLB_MODELS = {
-  car: 'assets/models/car.gltf',
-  bike: 'assets/models/bike.gltf',
-  truck: 'assets/models/truck.gltf'
+  car: 'assets/models/car.glb',
+  truck: 'assets/models/truck.glb',
+  coupe: 'assets/models/coupe.glb'
 };
 function loadVehicleModel() {
   if (typeof THREE.GLTFLoader !== 'function') return;
@@ -122,10 +145,19 @@ function loadVehicleModel() {
       const bb = o.geometry.boundingBox, sz = new THREE.Vector3(); bb.getSize(sz);
       const flat = sz.y < 0.04 * Math.max(sz.x, sz.z);    // a near-flat plane
       if (/shadow|plane|ground|floor/.test(nm) || flat) { kill.push(o); return; }
-      if (/wheel|tyre|tire/.test(nm)) wheels.push(o);     // spinnable wheel node
+      if (/wheel|tyre|tire/.test(nm)) {                   // spinnable wheel node
+        // Spin must be about the axle, but a wheel mesh is often modelled away from its node's
+        // origin (both rear wheels as one mesh pivoting at the car's centre): move the pivot to
+        // the mesh's own centre, or rolling it swings the wheels round the car.
+        const c = new THREE.Vector3(); bb.getCenter(c);
+        o.geometry.translate(-c.x, -c.y, -c.z);
+        o.position.add(c.multiply(o.scale).applyQuaternion(o.quaternion));
+        wheels.push(o);
+      }
       o.castShadow = true; o.receiveShadow = true;
       const m = o.material;
-      o.material = surf((m && m.color) ? m.color.getHex() : 0xcccccc, { map: (m && m.map) || null });
+      o.material = surf((m && m.color) ? m.color.getHex() : 0xcccccc, { map: (m && m.map) || null, rough: 0.42, metal: 0.3 });
+      o.material.name = (m && m.name) || '';             // lamp materials are found by name (js/carlights.js)
     });
     kill.forEach(o => o.parent && o.parent.remove(o));
     const box = new THREE.Box3().setFromObject(model);
@@ -142,7 +174,10 @@ function loadVehicleModel() {
     glbWheels = wheels.map(w => ({ node: w, baseX: w.rotation.x }));
     vehicleGroup.add(model);
     applyLivery();             // recolour the loaded model's body to the chosen paint
-  }, undefined, () => { /* missing/failed → keep procedural fallback */ });
+    buildCarLights(model);     // light the model's own lamps, or refit lens boxes (js/carlights.js)
+  }, undefined, (err) => {   // keep the procedural fallback, but say why the model is missing
+    console.warn('Vehicle model failed to load, using the built-in one:', url, (err && err.message) || err);
+  });
 }
 
 // Recolour the vehicle's body to the selected livery. Picks the largest non-wheel,
@@ -163,7 +198,30 @@ function applyLivery() {
     const vol = s.x * s.y * s.z * sc;
     if (vol > bestVol) { bestVol = vol; best = o; }
   });
-  if (best && best.material && best.material.color) best.material.color.setHex(liv.color);
+  if (!best || !best.material || !best.material.color) return;
+  if (best.material.map) best.material.map = greyPaintMap(best.material.map);   // textured body: tint a grey copy
+  best.material.color.setHex(liv.color);
+}
+// A paint colour multiplies the body texture, so a yellow texture would turn every livery muddy.
+// Returns a copy with each texel reduced to its brightness (yellow → white, black stripes stay
+// black) and disposes the original. Falls back to the original if the image can't be read.
+function greyPaintMap(tex) {
+  const img = tex.image;
+  if (!img || !img.width || typeof document === 'undefined') return tex;
+  try {
+    const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+    const ctx = cv.getContext('2d'); ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, cv.width, cv.height), d = px.data;
+    for (let i = 0; i < d.length; i += 4) { const v = Math.max(d[i], d[i + 1], d[i + 2]); d[i] = d[i + 1] = d[i + 2] = v; }
+    ctx.putImageData(px, 0, 0);
+    const out = new THREE.CanvasTexture(cv);
+    out.flipY = tex.flipY; out.wrapS = tex.wrapS; out.wrapT = tex.wrapT; out.encoding = tex.encoding;
+    tex.dispose();
+    return out;
+  } catch (e) {
+    console.warn('Livery: could not recolour the body texture, tinting it as is:', e && e.message);
+    return tex;
+  }
 }
 
 // A box with rounded long edges + slightly bevelled ends — the core of every body panel.
@@ -419,10 +477,11 @@ const State = {
 const keys = { up: false, down: false, left: false, right: false, brake: false, drift: false };
 
 // Persisted user settings (volume + graphics quality)
+const ART_STYLES = ['cel', 'flat', 'real'];
 const Settings = {
   volume: (() => { const v = parseFloat(lsGet('openroads_vol', '')); return isNaN(v) ? 0.9 : Math.max(0, Math.min(1, v)); })(),
   quality: (() => { const q = lsGet('openroads_quality', 'med'); return ['low', 'med', 'high'].includes(q) ? q : 'med'; })(),
-  artStyle: (() => { const a = lsGet('openroads_art', 'cel'); return ['cel', 'flat'].includes(a) ? a : 'cel'; })(),
+  artStyle: (() => { const a = lsGet('openroads_art', 'cel'); return ART_STYLES.includes(a) ? a : 'cel'; })(),
   musicOn: lsGet('openroads_music', '1') !== '0',
   gore: lsGet('openroads_gore', '0') === '1',  // red blood on hits; off → stylized white poof
   // reduced motion: saved choice wins, else follow the OS preference
@@ -470,7 +529,7 @@ function setQuality(q) {
 // Art-style toggle: cel-shaded ↔ flat low-poly. Persisted, applied live (rebuilds the
 // world + vehicle so every material picks up the new style — safe on the menu backdrop).
 function setArtStyle(a) {
-  if (!['cel', 'flat'].includes(a)) return;
+  if (!ART_STYLES.includes(a)) return;
   Settings.artStyle = a;
   lsSet('openroads_art', a);
   applyArtStyle();
@@ -518,7 +577,7 @@ const Progress = {
   liveries: lsPlainObj('openroads_liveries'),
   livery: lsGet('openroads_livery', 'stock')
 };
-const UNLOCK_COST = { bike: 400, truck: 1200 };   // car is free
+const UNLOCK_COST = { bike: 400, truck: 1200, coupe: 2500 };   // car is free
 function isUnlocked(v) { return v === 'car' || !!Progress.unlocked[v]; }
 function liveryUnlocked(id) { const l = LIVERIES.find(x => x.id === id); return !!l && (l.cost === 0 || !!Progress.liveries[id]); }
 function tryUnlockLivery(id) {
@@ -571,9 +630,10 @@ function setupPost() {
     composer.addPass(new THREE.RenderPass(scene, camera));
     if (Settings.quality === 'high' && typeof THREE.UnrealBloomPass === 'function') {
       const sz = new THREE.Vector2(window.innerWidth, window.innerHeight);
-      bloomPass = new THREE.UnrealBloomPass(sz, 0.35, 0.5, 0.85);  // strength, radius, threshold — gentle
+      bloomPass = new THREE.UnrealBloomPass(sz, 0.28, 0.5, 0.9);   // strength, radius, threshold — gentle
       composer.addPass(bloomPass);
     }
+    addFinishingPasses(composer, Settings.quality);   // light shafts + colour grade (js/postfx.js)
     fxaaPass = new THREE.ShaderPass(THREE.FXAAShader);
     composer.addPass(fxaaPass);
     resizePost();
@@ -591,6 +651,7 @@ function resizePost() {
     fxaaPass.material.uniforms.resolution.value.set(1 / (window.innerWidth * dpr), 1 / (window.innerHeight * dpr));
   }
   if (bloomPass && bloomPass.setSize) bloomPass.setSize(window.innerWidth, window.innerHeight);
+  resizePostFx(window.innerWidth * dpr, window.innerHeight * dpr);
 }
 let sunLight, ambLight, hemiLight;
 // One sun direction for the sky sprite AND the shadow-casting light, so shadows fall away
@@ -613,7 +674,7 @@ function shakeCamera(amount, type) {
   else { camShakeDecay = 9; }   // sharp: fast settle so it punches without lingering
 }
 
-const ROAD_WIDTH = 13;
+let ROAD_WIDTH = 13;         // set per run by the road style (js/worldcode.js → applyWorld)
 let roadMesh = null;
 // Steering sign for the free-roam heading model. LEFT must turn the car screen-left.
 const STEER_DIR = 1;
@@ -637,16 +698,22 @@ function vnoise(x) {            // smooth 1-D value noise → 0..1
 }
 const sgn = (x) => (x - 0.5) * 2;  // 0..1 → -1..1
 
+// Route shape multipliers, set per run by the road style (js/worldcode.js). Defaults = "Normal";
+// with all four at their defaults the maths below is bit-identical to the original route.
+// curvFreq scales with curvAmp so bends get tighter without the road swinging round on itself.
+const ROUTE = { curvAmp: 1, curvFreq: 1, curvMax: 0.006, elevAmp: 1 };
 function curvatureAt(s) {       // rad/m — twistiness varies by "biome" along the route
   const biome = vnoise(s * 0.0006 + 11);          // slow 0..1 (straight ↔ twisty stretches)
-  const amp = 0.0012 + biome * biome * 0.0042;
-  const c = sgn(vnoise(s * 0.0016 + 1)) * 0.7 + sgn(vnoise(s * 0.0055 + 2)) * 0.3;
-  return Math.max(-0.006, Math.min(0.006, c * amp));
+  const amp = (0.0012 + biome * biome * 0.0042) * ROUTE.curvAmp;
+  const f = ROUTE.curvFreq;
+  const c = sgn(vnoise(s * 0.0016 * f + 1)) * 0.7 + sgn(vnoise(s * 0.0055 * f + 2)) * 0.3;
+  return Math.max(-ROUTE.curvMax, Math.min(ROUTE.curvMax, c * amp));
 }
 function baseElevationAt(s) {    // metres — flat plains ↔ tall hilly stretches (no bridges)
   const hilly = vnoise(s * 0.0005 + 22);          // slow 0..1
-  const amp = 2.5 + hilly * hilly * 13;
-  return sgn(vnoise(s * 0.0038 + 3)) * amp + sgn(vnoise(s * 0.013 + 4)) * amp * 0.28;
+  const amp = (2.5 + hilly * hilly * 13) * ROUTE.elevAmp;
+  const e = sgn(vnoise(s * 0.0038 + 3)) * amp + sgn(vnoise(s * 0.013 + 4)) * amp * 0.28;
+  return LOC.seaOn ? seaClampElev(e) : e;   // coast: the route skims the shore (js/locations.js)
 }
 // Rivers cross the route at spaced intervals; the road humps UP into a bridge over each.
 const RIVER_SPACING = 520, BRIDGE_H = 3.4, BRIDGE_W = 20;
@@ -658,11 +725,36 @@ function riverHumpAt(s) {
   return h;
 }
 function elevationAt(s) { return baseElevationAt(s) + riverHumpAt(s); }
+// The river channel cut through the ground at each crossing. Along the road it is RIVER_HALF
+// either side of the river centre plus a sloping bank; across, it runs from the waterfall
+// upstream (lateral +RIVER_UP) to RIVER_DOWN downstream (on the coast it stops before the
+// beach). Returns 0..1 = how far the ground is lowered to the bed, and leaves that bed height
+// in _riverBed. The deck itself is not cut for physics (you drive across); render = true cuts
+// under it too, so the terrain mesh shows water passing beneath the bridge.
+const RIVER_HALF = 13, RIVER_BANK = 11, RIVER_BED = 1.0, RIVER_UP = 34, RIVER_DOWN = 150;
+let _riverBed = 0;
+function riverCut(s, lat, render) {
+  const k = Math.round(s / RIVER_SPACING - 0.5);
+  let f = 0;
+  for (let j = k - 1; j <= k + 1 && !f; j++) {
+    const c = riverCenter(j), a = Math.abs(s - c);
+    if (a >= RIVER_HALF + RIVER_BANK) continue;
+    f = a <= RIVER_HALF ? 1 : 1 - (a - RIVER_HALF) / RIVER_BANK;
+    f = f * f * (3 - 2 * f);
+    _riverBed = baseElevationAt(c) - RIVER_BED;
+  }
+  if (!f) return 0;
+  if (!render && Math.abs(lat) <= ROAD_WIDTH / 2 + 0.7) return 0;
+  const down = LOC.seaOn ? 16 : RIVER_DOWN;
+  if (lat > RIVER_UP) f *= Math.max(0, 1 - (lat - RIVER_UP) / 5);
+  else if (lat < -down) f *= Math.max(0, 1 - (-lat - down) / 10);
+  return f;
+}
 function bumpAt(x, z) {        // off-road terrain relief (grows away from the road)
   const pad = padAtten(x, z);     // flat ground under lakes / barns / fields (local coords)
   if (pad <= 0) return 0;
   x += ORIGIN.x; z += ORIGIN.z;  // absolute coords: relief must not change when the world rebases
-  return pad * (3.4 * Math.sin(x * 0.018 + z * 0.012)
+  return pad * LOC.relief * (3.4 * Math.sin(x * 0.018 + z * 0.012)
        + 2.6 * Math.cos(x * 0.009 - z * 0.02 + 2.1)
        + 1.7 * Math.sin((x + z) * 0.028 + 0.7));
 }
@@ -780,15 +872,24 @@ function heightAt(x, z) {
   const corridor = ROAD_WIDTH / 2 + 9, blend = 24;   // > one terrain cell (low = 10.7 m) past the road edge
   let k = info.d <= corridor ? 0 : (info.d >= corridor + blend ? 1 : (info.d - corridor) / blend);
   // trench the corridor 0.18 m below the road so the ribbon always covers terrain
-  return info.y - 0.18 * (1 - k) + bumpAt(x, z) * k;
+  let h = info.y - 0.18 * (1 - k) + bumpAt(x, z) * k;
+  const lat = info.lateral < 0 ? -info.d : info.d, cut = riverCut(info.s, lat, false);
+  if (cut > 0) h += (_riverBed - h) * cut;
+  return LOC.seaOn ? seaGround(h, lat) : h;
 }
 // O(1) ground height for a point whose centerline elevation (yc) and perpendicular
 // lateral distance are already known — e.g. pooled scenery placed at a fixed offset.
 // Avoids heightAt's full O(path-node) nearestPathInfo scan on the per-frame hot path.
-function heightFromPath(yc, lateralDist, x, z) {
+// `lat` is the SIGNED lateral offset (negative = left of the road): the coast location needs
+// to know which side the point is on. `s` (arc-length of the point) lets the river channel be
+// cut in; callers that omit it get the uncut ground.
+function heightFromPath(yc, lat, x, z, s, render) {
+  const lateralDist = lat < 0 ? -lat : lat;
   const corridor = ROAD_WIDTH / 2 + 9, blend = 24;   // > one terrain cell (low = 10.7 m) past the road edge
   const k = lateralDist <= corridor ? 0 : (lateralDist >= corridor + blend ? 1 : (lateralDist - corridor) / blend);
-  return yc - 0.18 * (1 - k) + bumpAt(x, z) * k;
+  let h = yc - 0.18 * (1 - k) + bumpAt(x, z) * k;
+  if (s !== undefined) { const cut = riverCut(s, lat, render); if (cut > 0) h += (_riverBed - h) * cut; }
+  return LOC.seaOn ? seaGround(h, lat) : h;
 }
 
 function initThree() {
@@ -822,6 +923,7 @@ function initThree() {
   sunLight.shadow.camera.left = -60; sunLight.shadow.camera.right = 60;
   sunLight.shadow.camera.top = 60; sunLight.shadow.camera.bottom = -60;
   sunLight.shadow.bias = -0.0008;
+  sunLight.shadow.normalBias = 0.05;   // stops lit faces striping themselves (worst on PBR surfaces)
   scene.add(sunLight);
   scene.add(sunLight.target);
 
@@ -851,8 +953,7 @@ function buildSky(S) {
   if (skyDome) { scene.remove(skyDome); skyDome = null; cloudGroup = null; }
   // A driving camera sits near the horizon, so the blue must ramp in FAST above a thin
   // haze rim — otherwise all we ever see is a white band. Zenith is a rich deep blue.
-  const top = S.skyTop != null ? new THREE.Color(S.skyTop) : new THREE.Color(S.sky).offsetHSL(0, 0.18, -0.06);
-  const horizon = new THREE.Color(S.sky).offsetHSL(0, 0.06, 0.10); // light blue just above the rim
+  const { top, horizon } = skyColors(S);   // deep zenith → lighter horizon (js/horizon.js)
   const haze = new THREE.Color(S.fog);   // rim == fog colour exactly, so fogged terrain melts into the sky
   const R = 640;
   const geo = new THREE.SphereGeometry(R, 28, 18);
@@ -979,7 +1080,7 @@ function disposeTree(obj) {
 
 function buildWorld() {
   const flat = isFlat();
-  const S = flat ? flatPalette(SEASONS[selectedSeason]) : celPalette(SEASONS[selectedSeason]);
+  const S = locPalette(flat ? flatPalette(SEASONS[selectedSeason]) : celPalette(SEASONS[selectedSeason]));
 
   scene.background = new THREE.Color(S.fog);   // matches the sky rim + fog: no horizon seam
   scene.fog = new THREE.FogExp2(S.fog, S.fogDensity);
@@ -996,6 +1097,12 @@ function buildWorld() {
     sunLight.intensity = Math.min(S.sunInt, 1.0) * 0.7;
     ambLight.intensity = 0.38;
     hemiLight.intensity = 0.22;
+  } else if (isReal()) {
+    // PBR: the sky environment map (js/craft.js updateEnvMap) supplies most of the fill, so
+    // the flat ambient terms drop right back and the sun does the modelling.
+    sunLight.intensity = S.sunInt * 1.2;
+    ambLight.intensity = S.ambInt * 0.12;
+    hemiLight.intensity = 0.16;
   } else {
     // Toon shading already supplies the banding, so total light must stay near 1.0 —
     // otherwise ambient+hemi+sun sum clips colours to white (the washed-out look).
@@ -1005,6 +1112,7 @@ function buildWorld() {
   }
 
   resetNightGlow();   // world rebuild re-registers its night-lit materials
+  resetNightFades();  // …and its window light pools (js/cottage.js)
 
   // --- Procedural terrain grid (follows car) + distant hill ring ---
   if (terrainGroup) { scene.remove(terrainGroup); disposeTree(terrainGroup); }
@@ -1034,7 +1142,10 @@ function buildWorld() {
 
   // --- Regional layout pieces (houses, barns, turbines, mountains, billboards…) + sky cycle ---
   buildLayout(S);
+  buildAtmos();                 // smoke, spray, mist, fireflies (js/atmos.js)
   captureDayBase(S);
+  // snow is already near white: full-strength bloom turns peaks and ridges into glowing blobs
+  if (bloomPass) bloomPass.strength = selectedSeason === 'winter' ? 0.1 : 0.28;
 
   // update tag
   document.getElementById('scene-name').textContent = S.name;
@@ -1066,45 +1177,13 @@ function buildTerrain(S) {
   terrainMesh.frustumCulled = false;
   terrainGroup.add(terrainMesh);
 
-  // distant hill ring (rides with the camera; fog softens it into a horizon).
-  // Flattened, sunk, and colour-lerped toward the fog so overlapping domes read as soft
-  // ridgelines fading into haze — not the glassy bubbles they were as tall, evenly-spaced,
-  // full-saturation hemispheres. Clustered (6 groups of 3) so silhouettes overlap.
-  hillRing = new THREE.Group();
-  const hillHex = new THREE.Color(S.groundEdge).lerp(new THREE.Color(S.fog), 0.45).getHex();
-  const hillMat = MAT.land(hillHex);
-  // 18 domes in 6 clusters of 3 (angle/distance derived from the index so silhouettes
-  // overlap into ridgelines). Exactly 2 Math.random() draws per dome, in the original
-  // order (radius, then height) — cosmetic count must not perturb the shared gameplay RNG.
-  // Near ring sits at ~260 m — just past the terrain edge (TSPAN/2 = 256) — and is tall
-  // enough to hide the grid edge and the road's far end. One shared unit dome geometry.
-  const domeGeo = new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5);
-  for (let i = 0; i < 18; i++) {
-    const cluster = Math.floor(i / 3), j = i % 3;
-    const a = (cluster / 6) * Math.PI * 2 + (j - 1) * 0.22;
-    const r = 30 + Math.random() * 34;
-    const sy = Math.random();
-    const dome = new THREE.Mesh(domeGeo, hillMat);
-    const dist = 262 + (j - 1) * 10;
-    dome.position.set(Math.sin(a) * dist, -10, Math.cos(a) * dist);
-    dome.scale.set(r * 1.5, r * (0.32 + sy * 0.22), r * 1.5);   // wider + taller: closes the gaps between clusters
-    hillRing.add(dome);
-  }
-  // second, paler ring further out (index-derived, no RNG) for aerial-perspective depth.
-  // Skipped on low quality.
-  if (Settings.quality !== 'low') {
-    const farMat = MAT.land(new THREE.Color(S.groundEdge).lerp(new THREE.Color(S.fog), 0.75).getHex());
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2 + 0.23;
-      const r = 70 + ((i * 37) % 11) * 4;
-      const dome = new THREE.Mesh(domeGeo, farMat);
-      const dist = 380 + ((i * 5) % 3) * 18;
-      dome.position.set(Math.sin(a) * dist, -14, Math.cos(a) * dist);
-      dome.scale.set(r * 1.4, r * (0.45 + ((i * 3) % 4) * 0.08), r * 1.4);
-      hillRing.add(dome);
-    }
-  }
+  // Horizon: layered ridgelines that ride with the camera (js/horizon.js).
+  // The dome ring this replaces drew 2 Math.random() per dome (18 domes); keep drawing them so
+  // everything built after the terrain gets the same shared gameplay RNG sequence as before.
+  for (let i = 0; i < 36; i++) Math.random();
+  hillRing = buildHorizon(S);
   terrainGroup.add(hillRing);
+  buildSea();                                      // coast only (js/locations.js)
 
   terrainSnap = null; terrainJob = null;
   updateTerrain(true);
@@ -1120,6 +1199,7 @@ function updateTerrain(force) {
   const cx = Math.round(v.x / TSNAP) * TSNAP;
   const cz = Math.round(v.z / TSNAP) * TSNAP;
   if (hillRing) hillRing.position.set(v.x, 0, v.z);
+  followSea(v.x, v.z);
   if (force) terrainJob = null;
   if (!terrainJob) {
     if (!force && terrainSnap && terrainSnap.x === cx && terrainSnap.z === cz) return;
@@ -1134,7 +1214,7 @@ function updateTerrain(force) {
   for (let i = job.i; i < end; i++) {
     const wx = job.x + P[i * 3], wz = job.z + P[i * 3 + 2];
     const info = nearestPathInfo(wx, wz, _npi);
-    const y = heightFromPath(info.y, info.d, wx, wz);      // == heightAt(wx, wz), info reused
+    const y = heightFromPath(info.y, info.lateral < 0 ? -info.d : info.d, wx, wz, info.s, true);   // heightAt, but cut under the bridge deck too
     // Render-only extra trench: grid triangles are straight between vertices, so where the road
     // sags (bridge ends, valleys) they rose above the ribbon and cut jagged teeth into its edges.
     // Sink the mesh up to 0.6 m under the road, easing back to 0 by the corridor edge (a shallow
@@ -1144,7 +1224,7 @@ function updateTerrain(force) {
     // ground → groundEdge by world-space value noise (two skewed axes hide the grid) + relief
     const ax = wx + ORIGIN.x, az = wz + ORIGIN.z;   // absolute: tint must survive a rebase
     const nse = 0.5 * (vnoise((ax + az * 0.6) * 0.021 + 5.3) + vnoise((az - ax * 0.5) * 0.017 + 40.7));
-    let t = (nse - 0.5) * 1.4 + 0.35 + (y - info.y) * 0.03;
+    let t = (nse - 0.5) * 2.4 + 0.4 + (y - info.y) * 0.03;      // broad patches of the two ground tones
     t = t < 0 ? 0 : (t > 1 ? 1 : t);
     // slightly darker dirt band hugging the road edge, fading out over 4 m
     const dirt = info.d <= edge ? 1 : (info.d >= edge + 4 ? 0 : 1 - (info.d - edge) / 4);
@@ -1152,6 +1232,7 @@ function updateTerrain(force) {
     C[i * 3] = (c0.r + (c1.r - c0.r) * t) * shade;
     C[i * 3 + 1] = (c0.g + (c1.g - c0.g) * t) * shade * (1 - 0.04 * dirt);   // a touch browner
     C[i * 3 + 2] = (c0.b + (c1.b - c0.b) * t) * shade * (1 - 0.08 * dirt);
+    if (LOC.key !== 'hills') locTint(C, i * 3, y, y - info.y);   // sand / rock / snow
   }
   job.i = end;
   if (end < job.count) return;
@@ -1204,7 +1285,7 @@ function makeFacadeTexture(base, cols, rows) {
 
 // Painted asphalt texture: dark base + faint speckle, solid edge lines, dashed centre.
 function makeRoadTexture(S) {
-  const cw = 128, ch = 512;
+  const cw = 256, ch = 1024, px = cw / 128;     // px: scale factor from the original 128-wide layout
   const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
   const ctx = cv.getContext('2d');
   const base = '#' + new THREE.Color(S.road).getHexString();
@@ -1213,17 +1294,25 @@ function makeRoadTexture(S) {
   for (let i = 0; i < 1400; i++) {
     const v = Math.random() * 0.16 - 0.08;
     ctx.fillStyle = `rgba(${v > 0 ? '255,255,255' : '0,0,0'},${Math.abs(v)})`;
-    ctx.fillRect(Math.random() * cw, Math.random() * ch, 1.4, 1.4);
+    ctx.fillRect(Math.random() * cw, Math.random() * ch, 1.4 * px, 1.4 * px);
   }
+  paintRoadWear(ctx, cw, ch);                   // tyre lanes, dusty edges, cracks (js/verge.js)
   const line = '#' + new THREE.Color(S.roadLine).getHexString();
   // solid edge lines
   ctx.fillStyle = line;
-  ctx.fillRect(cw * 0.085, 0, 4, ch);
-  ctx.fillRect(cw * 0.915 - 4, 0, 4, ch);
-  // dashed centre line (two dashes per tile)
-  const dashW = 5;
-  ctx.fillRect(cw / 2 - dashW / 2, ch * 0.10, dashW, ch * 0.30);
-  ctx.fillRect(cw / 2 - dashW / 2, ch * 0.60, dashW, ch * 0.30);
+  ctx.fillRect(cw * 0.085, 0, 4 * px, ch);
+  ctx.fillRect(cw * 0.915 - 4 * px, 0, 4 * px, ch);
+  if (WORLD.activeStyle === 'winding') {
+    // twisty roads: double solid centre line (no overtaking)
+    const w = 2.6 * px, gap = 2.4 * px;
+    ctx.fillRect(cw / 2 - gap / 2 - w, 0, w, ch);
+    ctx.fillRect(cw / 2 + gap / 2, 0, w, ch);
+  } else {
+    // dashed centre line (two dashes per tile)
+    const dashW = 5 * px;
+    ctx.fillRect(cw / 2 - dashW / 2, ch * 0.10, dashW, ch * 0.30);
+    ctx.fillRect(cw / 2 - dashW / 2, ch * 0.60, dashW, ch * 0.30);
+  }
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -1299,15 +1388,19 @@ function buildRoadside(S) {
     roadside.poles = im(pg, wood, nPole, Settings.quality === 'high');
     roadside.arms = im(ag, wood, nPole, false);
   }
+  buildVerge(S);                                   // walls, verge grass, tree line (js/verge.js)
+  buildFlora(S);                                   // ferns, flowers, shrubs behind the verge (js/flora.js)
 }
 function updateRoadside() {
   if (!roadside) return;
+  updateVerge();
+  updateFlora();
   const R = roadside, d = R.dummy, hw = ROAD_WIDTH / 2;
   const s0 = State.s - ROAD_BACK, s1 = s0 + ROAD_LEN;
   const place = (mesh, i, s, lat, yOff) => {
     const sp = samplePath(s);
     const x = sp.x + sp.nx * lat, z = sp.z + sp.nz * lat;
-    d.position.set(x, yOff == null ? heightFromPath(sp.y, Math.abs(lat), x, z) : sp.y + yOff, z);
+    d.position.set(x, yOff == null ? heightFromPath(sp.y, lat, x, z, s) : sp.y + yOff, z);
     d.rotation.set(0, Math.atan2(sp.hx, sp.hz), 0);
     d.updateMatrix(); mesh.setMatrixAt(i, d.matrix);
   };
@@ -1353,34 +1446,62 @@ function buildBridges(S) {
   if (bridgeGroup) { scene.remove(bridgeGroup); disposeTree(bridgeGroup); }
   bridgeGroup = new THREE.Group(); scene.add(bridgeGroup);
   bridges = [];
-  const water = () => surf(0x5fa8d6, { transparent: true, opacity: 0.85 });
-  const stone = MAT.matte(0xb9b3a4), rail = MAT.matte(0xcdd2d8);
-  const hw = ROAD_WIDTH / 2;
+  const RIVER_HEX = 0x2a78b4;
+  const stone = surf(0xb9b3a4, { rough: 0.9 }); stone.side = THREE.DoubleSide;
+  const pier = MAT.matte(0xa9a394);
+  // The river rises at a waterfall upstream (local -X, js/water.js) and runs to +X; on the
+  // coast it stops short of the beach (local +X is the seaward side).
+  const x0 = FALL_X, x1 = LOC.seaOn ? 18 : RIVER_DOWN + 6, rw = x1 - x0, rx = (x0 + x1) / 2, wide = (RIVER_HALF + 5) * 2;
   for (let i = 0; i < 3; i++) {
     const g = new THREE.Group();
     // river water crossing perpendicular to the road (long in local X), below deck
-    const riv = new THREE.Mesh(new THREE.PlaneGeometry(120, 30), water());
-    riv.rotation.x = -Math.PI / 2; riv.position.y = 0.3; g.add(riv);
-    // banks
-    [-1, 1].forEach(sn => { const b = new THREE.Mesh(new THREE.BoxGeometry(120, 1.2, 4), stone); b.position.set(0, 0.4, sn * 17); g.add(b); });
-    // deck side beams (the road rests on these) + railings, running along the road (local Z)
-    [-1, 1].forEach(sn => {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.8, 30), stone);
-      beam.position.set(sn * (hw + 0.2), BRIDGE_H - 0.4, 0); beam.castShadow = true; g.add(beam);
-      const r = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.8, 30), rail);
-      r.position.set(sn * (hw + 0.2), BRIDGE_H + 0.5, 0); g.add(r);
-      for (let p = -1; p <= 1; p++) {        // rail posts
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.0, 0.34), rail);
-        post.position.set(sn * (hw + 0.2), BRIDGE_H + 0.4, p * 9); g.add(post);
-      }
+    const riv = new THREE.Mesh(new THREE.PlaneGeometry(rw, wide),
+      waterSurface(RIVER_HEX, { opacity: 0.9, mode: 'uv', size: [rw, wide], flow: [1.2, 0], edge: 'band' }));
+    riv.rotation.x = -Math.PI / 2; riv.position.set(rx, 0.3, 0); g.add(riv);
+    g.userData.fallBase = buildWaterfall(g, RIVER_HEX);
+    // deck + parapets: one mesh re-shaped to the road each time the bridge moves to a new
+    // river (fitBridge), so it follows the hump, the gradient and the bend exactly
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((BRIDGE_ROWS - 1) * BRIDGE_SECTION.length * 18), 3));
+    const deck = new THREE.Mesh(geo, stone); deck.castShadow = true; deck.receiveShadow = true; deck.frustumCulled = false; g.add(deck);
+    const piers = [-9, 9].map(z => {
+      const pil = new THREE.Mesh(sGeo('BoxGeometry', ROAD_WIDTH - 1.5, 1, 1.6), pier);
+      pil.castShadow = true; pil.userData.z = z; g.add(pil); return pil;
     });
-    // support pillars from the riverbed up to the deck
-    [-9, 9].forEach(z => [-1, 1].forEach(sn => {
-      const pil = new THREE.Mesh(new THREE.BoxGeometry(1.3, BRIDGE_H, 1.3), stone);
-      pil.position.set(sn * (hw - 1), BRIDGE_H / 2, z); pil.castShadow = true; g.add(pil);
-    }));
+    g.userData.deck = deck; g.userData.piers = piers; g.userData.k = null;
     g.visible = false;
     bridgeGroup.add(g); bridges.push(g);
+  }
+}
+// Deck cross-section, as [lateral offset beyond the road edge (signed by side), height above
+// the road]: outer face, parapet top, inner face, then across under the tarmac.
+const BRIDGE_SECTION = [[-0.75, -0.8, -1], [-0.75, 0.85, -1], [-0.35, 0.85, -1], [-0.35, -0.12, -1],
+                        [0.35, -0.12, 1], [0.35, 0.85, 1], [0.75, 0.85, 1], [0.75, -0.8, 1]];
+const BRIDGE_ROWS = 17, BRIDGE_SPAN = RIVER_HALF + RIVER_BANK;
+function fitBridge(g, c) {
+  const pos = g.userData.deck.geometry.attributes.position, P = pos.array, hw = ROAD_WIDTH / 2;
+  if (!P || !P.length) return;
+  const cs = Math.cos(g.rotation.y), sn = Math.sin(g.rotation.y), rows = [], sec = BRIDGE_SECTION, n = sec.length;
+  for (let r = 0; r < BRIDGE_ROWS; r++) {
+    const sp = samplePath(c - BRIDGE_SPAN + (2 * BRIDGE_SPAN * r) / (BRIDGE_ROWS - 1), _sp), row = [];
+    for (const [off, up, side] of sec) {
+      const lat = side * hw + off, wx = sp.x + sp.nx * lat - g.position.x, wz = sp.z + sp.nz * lat - g.position.z;
+      row.push(wx * cs - wz * sn, sp.y + up - g.position.y, wx * sn + wz * cs);   // world → the group's local frame
+    }
+    rows.push(row);
+  }
+  let o = 0;
+  const v = (row, k) => { P[o++] = row[k * 3]; P[o++] = row[k * 3 + 1]; P[o++] = row[k * 3 + 2]; };
+  for (let r = 0; r < BRIDGE_ROWS - 1; r++) for (let k = 0; k < n; k++) {
+    const a = rows[r], b = rows[r + 1], k2 = (k + 1) % n;
+    v(a, k); v(b, k); v(b, k2); v(a, k); v(b, k2); v(a, k2);
+  }
+  pos.needsUpdate = true; g.userData.deck.geometry.computeVertexNormals();
+  for (const pil of g.userData.piers) {                       // piers from the river bed up to the deck
+    const sp = samplePath(c + pil.userData.z, _sp), top = sp.y - 0.8 - g.position.y, bot = -RIVER_BED - 0.4;
+    const wx = sp.x - g.position.x, wz = sp.z - g.position.z;
+    pil.position.set(wx * cs - wz * sn, (top + bot) / 2, wx * sn + wz * cs);
+    pil.scale.y = Math.max(0.1, top - bot);
   }
 }
 function updateBridges() {
@@ -1395,9 +1516,13 @@ function updateBridges() {
     g.visible = true;
     g.position.set(sp.x, baseElevationAt(c), sp.z);
     g.rotation.y = Math.atan2(sp.hx, sp.hz);
+    const key = k + ':' + rebaseCount + ':' + ROUTE_SEED;
+    if (g.userData.k !== key) { g.userData.k = key; fitBridge(g, c); }
   }
   for (; idx < bridges.length; idx++) bridges[idx].visible = false;
 }
+// Loose scenery and set-pieces keep out of the channel, its banks and the waterfall cliff.
+function inRiverZone(s, lat) { return riverCut(s, lat > RIVER_UP && lat < RIVER_UP + 22 ? RIVER_UP : lat, true) > 0; }
 
 // Scenery geometry/material caches: props of a kind share one geometry + material per key
 // instead of allocating per object (fewer GPU buffers/programs, faster rebuilds). Marked
@@ -1410,15 +1535,16 @@ function sGeo(type, ...args) {
   return SCN_GEO[k];
 }
 function sMat(color, opts) {
-  const k = color + (opts ? ':' + opts.opacity : '');
+  const k = color + (opts ? ':' + opts.opacity + ':' + (opts.vertexColors ? 'v' : '') + (opts.stone ? 's' : '') + (opts.rough == null ? '' : opts.rough) : '');
   if (!SCN_MAT[k]) { SCN_MAT[k] = surf(color, opts); SCN_MAT[k].userData.shared = true; }
   return SCN_MAT[k];
 }
 function flushSceneryCache() {
+  flushCraftCache();
   [SCN_GEO, SCN_MAT].forEach(c => Object.keys(c).forEach(k => { if (c[k].dispose) c[k].dispose(); delete c[k]; }));
 }
 // 3 foliage tints per season, cycled deterministically (no Math.random → RNG order intact)
-let _treeTint = 0;
+let _treeTint = 0, _rockN = 0;
 function treeTint(hex) {
   const v = [[0, 0, 0], [0.025, 0.05, -0.05], [-0.02, -0.04, 0.05]][_treeTint];
   return new THREE.Color(hex).offsetHSL(v[0], v[1], v[2]).getHex();
@@ -1520,9 +1646,11 @@ const SCENERY_SPAN = ROAD_FWD + 80;
 function makeScenicProp(kind, S) {
   const g = new THREE.Group();
   if (kind === 'rock') {
-    const rock = new THREE.Mesh(sGeo('DodecahedronGeometry', 1, 0), sMat(0x9aa0a6));
-    rock.scale.set(1 + Math.random(), 0.6 + Math.random() * 0.5, 1 + Math.random());
-    rock.position.y = 0.4; rock.castShadow = true; g.add(rock);
+    // noise-displaced boulder (js/craft.js): four shapes cycled, moss on the upward faces
+    _rockN = (_rockN + 1) % 4;
+    const rock = new THREE.Mesh(rockGeometry(_rockN + 11, Settings.quality === 'high' ? 3 : 2, rockHexFor(), mossHexFor()), rockMaterial());
+    rock.scale.set(1 + Math.random(), 0.8 + Math.random() * 0.6, 1 + Math.random());
+    rock.position.y = 0.15; rock.castShadow = true; rock.receiveShadow = true; g.add(rock);
   } else if (kind === 'fence') {
     const wood = sMat(0xb39068);
     for (let p = 0; p < 3; p++) {
@@ -1654,8 +1782,9 @@ function makeScenicProp(kind, S) {
       pier.position.set(x, deckY / 2, 0); pier.castShadow = true; g.add(pier);
     });
   } else if (kind === 'lake') {
-    const water = new THREE.Mesh(sGeo('CircleGeometry', 7 + Math.random() * 5, 22),
-      sMat(0x73b6d6, { transparent: true, opacity: 0.82 }));
+    const lr = 7 + Math.random() * 5;
+    const water = new THREE.Mesh(sGeo('CircleGeometry', lr, 22),
+      waterSurface(0x73b6d6, { opacity: 0.82, mode: 'uv', size: [lr * 2, lr * 2], edge: 'rim', flow: [0.25, 0.15] }));
     water.rotation.x = -Math.PI / 2; water.position.y = 0.06; g.add(water);
   } else if (kind === 'stall') {
     // roadside market stall — striped awning, goods on the counter (smashable)
@@ -1732,7 +1861,7 @@ function makeSceneryObject(S) {
       arm.position.set(a === 0 ? 0.7 : -0.7, 2.6, 0);
       arm.rotation.z = a === 0 ? -0.6 : 0.6; arm.castShadow = true; g.add(arm);
     }
-  } else if (style === 'snowy') {
+  } else if (style === 'snowy' || style === 'conifer') {
     const trunk = new THREE.Mesh(sGeo('CylinderGeometry', 0.3, 0.4, 1.6, 6),
       sMat(0x8a6a52));
     trunk.position.y = 0.8; trunk.castShadow = true; g.add(trunk);
@@ -1741,6 +1870,7 @@ function makeSceneryObject(S) {
     for (let c = 0; c < 3; c++) {
       const cone = new THREE.Mesh(sGeo('ConeGeometry', 2.0 - c * 0.4, 1.8, 8), coneMat);
       cone.position.y = 2 + c * 1.1; cone.castShadow = true; g.add(cone);
+      if (style === 'conifer') continue;                 // alpine pines: no snow caps out of winter
       const snow = new THREE.Mesh(sGeo('ConeGeometry', 2.05 - c * 0.4, 0.5, 8), snowMat);
       snow.position.y = 2.7 + c * 1.1; g.add(snow);
     }
@@ -1840,7 +1970,7 @@ function makeProp(type, S) {
     radius = 3.6;
   } else if (type === 'pond') {
     const water = new THREE.Mesh(new THREE.CircleGeometry(6.5, 28),
-      surf(0x6fb4d8, { transparent: true, opacity: 0.82 }));
+      waterSurface(0x6fb4d8, { opacity: 0.82, mode: 'uv', size: [13, 13], edge: 'rim', flow: [0.25, 0.15] }));
     water.rotation.x = -Math.PI / 2; water.position.y = 0.04; g.add(water);
     const rim = new THREE.Mesh(new THREE.RingGeometry(6.5, 7.4, 28),
       MAT.matte(S.groundEdge));
@@ -1885,7 +2015,7 @@ function placeProp(o) {
   const onRoad = o.type === 'cones';
   // |o.lane| is the perpendicular distance from the centerline at o.s; reuse it instead
   // of a full nearestPathInfo scan (placeProp runs every frame for each prop).
-  const wy = onRoad ? sp.y : heightFromPath(sp.y, Math.abs(o.lane), wx, wz);
+  const wy = onRoad ? sp.y : heightFromPath(sp.y, o.lane, wx, wz, o.s);
   o.mesh.position.set(wx, wy, wz);
   o.head = Math.atan2(sp.hx, sp.hz);
   o.mesh.rotation.y = o.head;
@@ -2138,12 +2268,13 @@ function buildVehicle() {
   vehicleGroup = new THREE.Group();
   vehicleWheels = [];
 
-  if (selectedVehicle === 'car') buildMuscleCar();
+  if (selectedVehicle === 'car' || selectedVehicle === 'coupe') buildMuscleCar();   // coupe: fallback until its model loads
   else if (selectedVehicle === 'bike') buildChopper();
   else buildBigRig();
 
   applyLivery();               // tint the procedural body before the ink outline is cloned
   addVehicleOutline();
+  buildCarLights();            // tail / brake / head lamps (js/carlights.js)
   loadVehicleModel();          // swap in a real GLB if one is bundled (re-applies livery on load)
 
   vehicleGroup.position.set(0, 0, 0);
@@ -2338,7 +2469,7 @@ function updateScenery(dt) {
     o.wx = wx; o.wz = wz;                 // cache for collision resolution
     // o.off is the perpendicular lateral distance from the centerline at o.s, and sp.y is
     // that centerline's elevation — so we can skip the full nearestPathInfo scan here.
-    const wy = onRoadKind(o.kind) ? sp.y : heightFromPath(sp.y, o.off, wx, wz);
+    const wy = onRoadKind(o.kind) ? sp.y : heightFromPath(sp.y, o.side * o.off, wx, wz, o.s);
     if (o.broken) {                       // smashed: topple over + sink, then settle
       o.breakT += dt || 0.016;
       const k = Math.min(1, o.breakT * 3.5);
@@ -2483,9 +2614,9 @@ function updateTraffic(dt) {
       if (typeof playSmash === 'function') playSmash('rock');
       if (State.mode === 'challenge') damageVehicle(10);
       o.credited = true;
-    } else if (!o.credited && d2 < NEAR_MISS_D2 && (Math.abs(State.speed) + o.speed) > 28) {   // near-miss at speed
-      o.credited = true; addCoins(25); State.nearMisses++;
-      if (actorMsgCool <= 0) { showToast('🚗 Overtake!', '+25 — near miss'); actorMsgCool = 2.2; }
+    } else if (!o.credited && !isCalmMode() && d2 < NEAR_MISS_D2 && (Math.abs(State.speed) + o.speed) > 28) {   // near-miss at speed
+      o.credited = true; addCoins(15); State.nearMisses++;
+      if (actorMsgCool <= 0) { showToast('🚗 Close pass!', '+15 — near miss'); actorMsgCool = 2.2; }
     }
   }
 }
@@ -2661,9 +2792,14 @@ function updateActors(dt) {
       // FSM: idle/graze → flee (bolt across to the far side) → idle again
       if (o.state === 'idle' || o.state === 'graze') {
         // spook when the car is close, ahead, and moving with some pace
-        if (aheadGap > -4 && aheadGap < 34 && distCar < 30 && Math.abs(State.speed) > 6 && !isAmbientMode()) {
+        if (aheadGap > -4 && aheadGap < 34 && distCar < 30 && Math.abs(State.speed) > 6 && !isAmbientMode() && !(State.mode === 'zen' && State.autodrive)) {
           o.state = 'flee';
-          o.target = -Math.sign(o.lat || 1) * (o.homeOff * 0.9 + 4);   // dash to the opposite verge
+          // Most animals run AWAY from the road; about one in four panics across it. (Every animal
+          // crossing made the road a constant stampede and near-miss bonuses a free coin tap.)
+          // Pure function of the actor + stretch of road, so it needs no RNG.
+          const crosses = (i * 7 + Math.floor(o.s / 60)) % 4 === 0;
+          o.target = crosses ? -Math.sign(o.lat || 1) * (o.homeOff * 0.9 + 4)   // dash to the opposite verge
+                             : Math.sign(o.lat || 1) * (Math.abs(o.lat) + 9);   // bolt further into the field
           o.credited = false;
         } else {
           o.lat += (o.side * o.homeOff - o.lat) * Math.min(1, dt * 2);  // ease home
@@ -2672,9 +2808,9 @@ function updateActors(dt) {
         const dir = Math.sign(o.target - o.lat) || 1;
         o.lat += dir * o.crossSpeed * dt;
         // near-miss reward: bolting across, close in front, but you didn't clobber it
-        if (!o.credited && Math.abs(o.lat) < ROAD_WIDTH / 2 + 1 && distCar > o.cr + CAR_R && distCar < 5.5 && Math.abs(State.speed) > 11) {
-          o.credited = true; addCoins(15); State.nearMisses++;
-          if (actorMsgCool <= 0) { showToast('🦌 Close one!', '+15 — near miss'); actorMsgCool = 2.2; }
+        if (!o.credited && !isCalmMode() && Math.abs(o.lat) < ROAD_WIDTH / 2 + 1 && distCar > o.cr + CAR_R && distCar < 5.5 && Math.abs(State.speed) > 11) {
+          o.credited = true; addCoins(8); State.nearMisses++;
+          if (actorMsgCool <= 0) { showToast('🦌 Close one!', '+8 — near miss'); actorMsgCool = 2.2; }
         }
         if ((dir > 0 && o.lat >= o.target) || (dir < 0 && o.lat <= o.target)) {
           o.state = 'graze'; o.side = Math.sign(o.lat) || 1; o.homeOff = Math.abs(o.lat);
@@ -2692,7 +2828,7 @@ function updateActors(dt) {
 
     // place on terrain + face travel direction
     const wx = sp.x + sp.nx * o.lat, wz = sp.z + sp.nz * o.lat;
-    const wy = heightFromPath(sp.y, Math.abs(o.lat), wx, wz);
+    const wy = heightFromPath(sp.y, o.lat, wx, wz, o.s);
     o.wx = wx; o.wz = wz; o.wy = wy;
     // contact: at speed the car ploughs through — the figure crumples with an impact
     // burst (red only if gore is enabled, else a stylized white poof); a crawl shoves aside.
@@ -2837,6 +2973,7 @@ function update(dt) {
   // analog mobile pad scales torque by how far it's pushed; keyboard/gamepad = full (1)
   const thrScale = State.touchThrottle != null ? Math.min(1, Math.abs(State.touchThrottle)) : 1;
   // engine torque tapers as you approach top speed (feels punchy off the line)
+  State.autoBrake = false;                                  // autodrive shedding speed (brake lamps)
   if (keys.brake) {
     const dec = V.brake || 60; // per-vehicle stopping power (bike bites hardest, rig least)
     if (State.speed > 0) State.speed = Math.max(0, State.speed - dec * dt);
@@ -2857,8 +2994,10 @@ function update(dt) {
     else State.speed -= V.accel * 0.75 * thrScale * dt;
   } else if (autoOn && !userThrottle) {
     // ease toward a relaxed cruise (~62% of top speed; ambient modes cruise slower / pace live)
-    const cruise = ambientCruise(maxMs);
-    State.speed += (cruise - State.speed) * Math.min(1, dt * 0.6);
+    // …capped by the bends coming up, so tight (Winding) roads are taken at a speed that holds the lane
+    const cruise = Math.min(ambientCruise(maxMs), autoCurveLimit(State.s, State.speed));
+    State.autoBrake = cruise < State.speed - 2;
+    State.speed += (cruise - State.speed) * Math.min(1, dt * (cruise < State.speed ? 1.6 : 0.6));
   } else {
     // coast: rolling + aero drag (stronger at speed)
     const drag = (4 + Math.abs(State.speed) * 0.18) * dt;
@@ -2879,6 +3018,10 @@ function update(dt) {
     const tgt = Math.atan2(info.hx, info.hz) + info.lateral * 0.02;
     let dAng = ((tgt - State.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     State.heading += dAng * Math.min(1, dt * 1.3);
+    // feed-forward the road's own yaw rate so the easing above only corrects the residual error
+    // (on its own it lags the tangent and runs wide on tight bends)
+    // sampled a touch ahead: the velocity vector trails the heading (grip model), so lead the bend
+    State.heading += curvatureAt(State.s + State.speed * 0.3) * State.speed * dt;
     State.steer += (0 - State.steer) * Math.min(1, dt * 6);
   } else {
     // analog joystick steers proportionally; keyboard/gamepad fall back to ±1
@@ -2940,6 +3083,7 @@ function update(dt) {
   State.lateral = proj.lateral;   // signed offset from centerline (negative = oncoming side)
   pathMaintain(State.s);
   State.offRoad = proj.d > ROAD_WIDTH / 2;
+  vergeCollide(proj);                   // stone walls (break/bump) + tree-line trunks
   if (State.offRoad && absSpeed > 5) {
     const terrainDrag = selectedSeason === 'winter' ? 0.22 : (selectedSeason === 'desert' ? 0.2 : 0.14);
     State.speed *= (1 - dt * terrainDrag);
@@ -3014,6 +3158,9 @@ function update(dt) {
   const fy = heightAt(State.carX + dir.x * L, State.carZ + dir.z * L);
   const ry = heightAt(State.carX - dir.x * L, State.carZ - dir.z * L);
   const baseY = Math.max(cy, (fy + ry) / 2);          // never dip below a crest
+  seaDrive(cy, dt);                                   // coast: wading drags + sprays
+  riverDrive(cy, dt);                                 // fording a river does the same (js/water.js)
+  updateCarLights(dt);
 
   // weight transfer: nose lifts under power, dives under braking
   const accelLong = (State.speed - State.prevSpeed) / Math.max(dt, 1e-3);
@@ -3058,9 +3205,10 @@ function update(dt) {
   updateActors(dt);
   updateTraffic(dt);
   updateBlood(dt);
-  if (!isAmbientMode()) updateInteractables(dt);   // screensaver: no mission props on the road
+  if (!isCalmMode()) updateInteractables(dt);      // zen + screensavers: no mission props on the road
   updateSplash(dt);
   updateParticles(dt);
+  updateFx(dt);
   updateCamera(dt, speedFactor);
   updateAudio(dt, maxMs);
   updateTimeTrial(dt);
@@ -3075,13 +3223,15 @@ function updateCamera(dt, speedFactor) {
   const v = vehicleGroup.position;
   const hx = Math.sin(State.heading), hz = Math.cos(State.heading);  // car forward
   let dist, height, lerp;
-  if (State.camMode === 0) { dist = 12; height = 4.8 + speedFactor * 0.7; lerp = 4; }     // chase
+  // chase: low and close enough that the car reads and the horizon sits near mid-frame (the old
+  // 12 m back / 5 m up framing filled half the screen with asphalt)
+  if (State.camMode === 0) { dist = 7.8; height = 2.8 + speedFactor * 0.4; lerp = 4; }
   else if (State.camMode === 1) { dist = 7.5; height = 3.3; lerp = 6; }                    // close
   else { dist = -2.4; height = 2.2; lerp = 11; }                                           // hood (ahead of car)
 
   const target = _camTarget.set(v.x - hx * dist, v.y + height, v.z - hz * dist);
   // always look ahead of the car along its heading — keeps it framed on or off road
-  const look = _camLook.set(v.x + hx * 16, v.y + 1.6, v.z + hz * 16);
+  const look = _camLook.set(v.x + hx * 24, v.y + (State.camMode === 0 ? 2.0 : 1.6), v.z + hz * 24);
 
   camera.position.lerp(target, Math.min(1, dt * lerp));
   if (camShake > 0.001 && !Settings.reduceMotion) {
@@ -3107,6 +3257,8 @@ function updateCamera(dt, speedFactor) {
   followSunSky(dt);
 }
 // sun/shadow + sky ride with the action (shared by the chase cam and the ambient director)
+// Per-frame cosmetics: water clock, atmosphere particles, grade + light shafts.
+function updateFx(dt) { updateWater(dt); updateAtmos(dt); updatePostFx(); }
 function followSunSky(dt) {
   const v = vehicleGroup.position;
   sunLight.position.set(v.x + SUN_DIR.x * SUN_DIST, v.y + SUN_DIR.y * SUN_DIST, v.z + SUN_DIR.z * SUN_DIST);
@@ -3220,19 +3372,27 @@ function updateModePill() {
   pill.classList.toggle('auto', State.autodrive);
 }
 
+const MISSIONS_SHOWN = 4;
 function renderMissionList() {
   const list = document.getElementById('m-list');
   list.innerHTML = '';
   let firstOpen = MISSIONS.find(m => !Missions.done[m.id]);
+  // Show only the next few open objectives (the count in the header carries the rest): ten
+  // lines of small text was more than anyone reads at speed. Hidden rows stay in the DOM so
+  // progress updates and completion still reach them.
+  let open = 0, hidden = 0;
   MISSIONS.forEach(m => {
     const done = Missions.done[m.id];
     const li = document.createElement('li');
-    li.className = (done ? 'done' : '') + (firstOpen && m.id === firstOpen.id ? ' active-m' : '');
+    const hide = done || ++open > MISSIONS_SHOWN;
+    if (hide && !done) hidden++;
+    li.className = (done ? 'done' : '') + (firstOpen && m.id === firstOpen.id ? ' active-m' : '') + (hide ? ' m-hide' : '');
     li.dataset.id = m.id;
     li.innerHTML = `<span class="box">${done ? '✓' : ''}</span><span class="txt">${m.label}</span>` +
       (m.hasProgress ? `<span class="prog" data-prog="${m.id}"></span><span class="pbar"><i data-bar="${m.id}"></i></span>` : '');
     list.appendChild(li);
   });
+  if (hidden) { const more = document.createElement('li'); more.className = 'm-more'; more.textContent = '+ ' + hidden + ' more after these'; list.appendChild(more); }
   document.getElementById('m-count').textContent = Missions.count + ' / ' + MISSIONS.length;
 }
 
@@ -4024,8 +4184,9 @@ function animate() {
   } else {
     // idle: still spin slight ambient
     updateParticles(dt);
+    if (!State.paused) updateFx(dt);
   }
-  if (postReady && composer) composer.render(); else renderer.render(scene, camera);
+  if (postReady && composer) { renderShaftMask(); composer.render(); } else renderer.render(scene, camera);
 }
 
 // ---------------------------------------------------------------------------
@@ -4215,6 +4376,7 @@ function togglePause() {
     const pv = document.getElementById('p-vol');
     pv.value = Math.round(Settings.volume * 100);
     document.getElementById('p-vol-val').textContent = pv.value;
+    refreshWorldUi();
     document.querySelectorAll('#p-quality .choice').forEach(c => c.classList.toggle('active', c.dataset.key === Settings.quality));
   }
   if (Audio.ctx) { if (State.paused) Audio.ctx.suspend(); else Audio.ctx.resume(); }
@@ -4236,7 +4398,7 @@ const MODES = {
 };
 // graphics quality presets (sub-label shown on each chip)
 const QOPTS = [['low', 'Low', 'Best performance'], ['med', 'Medium', 'Balanced'], ['high', 'High', 'Best visuals']];
-const AOPTS = [['cel', 'Cel-Shaded', 'Inked comic look'], ['flat', 'Flat Low-Poly', 'Faceted polygon look']];
+const AOPTS = [['cel', 'Cel-Shaded', 'Inked comic look'], ['flat', 'Flat Low-Poly', 'Faceted polygon look'], ['real', 'Realistic', 'PBR materials, reflections']];
 
 // Coin celebration: a short DOM confetti burst on a purchase/unlock. Self-contained (no
 // CSS/HTML deps) so it works on the menu overlay and carries to the extension via game.js.
@@ -4461,6 +4623,8 @@ function buildMenu() {
   });
   renderMissionList();
   buildAmbientMenu();
+  buildWorldMenu();
+  buildDock();                 // quick-start card + in-drive scenery dock (js/dock.js)
   makeChipsAccessible();
 }
 // Chips are divs: give them button semantics, keyboard focus, and an aria-pressed that tracks .active.
@@ -4499,13 +4663,14 @@ function startGame() {
   if (State.daily) { State.dailyYmd = dailyYmd(new Date()); pruneDailyKeys(State.dailyYmd); }
   ROUTE_SEED = (State.mode === 'timetrial') ? (State.daily ? dailySeed(State.dailyYmd) : TT_SEED) : Math.floor(Math.random() * 1e6);
   if (State.mode === 'live') ROUTE_SEED = liveSeed(Date.now());   // shared: everyone drives today's live road
+  applyWorld();                                                   // road style + pinned world code (js/worldcode.js)
   resetOrigin();
   State.jumpY = 0; State.vy = 0; State.airborne = false;
   State.hold70 = 0; State.pondTime = 0; State.reverseDist = 0;
   Missions.reset();
   State.runStart = clock.elapsedTime;
   // Zen starts hands-off & objective-free; Challenge/Trial/Practice are manual
-  State.autodrive = (State.mode === 'zen' || isAmbientMode());
+  State.autodrive = isCalmMode();
   document.getElementById('missions').style.display = (State.mode === 'challenge') ? 'block' : 'none';
   // minimap aids navigation in goal modes; off for zen/practice
   const navMode = (State.mode === 'challenge' || State.mode === 'timetrial');
@@ -4538,6 +4703,8 @@ function startGame() {
   else if (State.mode === 'practice') startTutorial();
   else if (isAmbientMode()) showAmbientIntro();
   else showToast('🌿 Zen Drive', 'Just cruise · F toggles autodrive');
+
+  dockRunStart();                                    // scenery dock + help panel timer (js/dock.js)
 
   // try fullscreen (best effort; ignored if blocked)
   const el = document.documentElement;

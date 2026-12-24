@@ -10,6 +10,9 @@ const AMBIENT_CRUISE_MS = 21;          // ~76 km/h: scenic, not frantic
 const AMB = { wake: null, idleT: 0, capT: 0, liveT: 0, hiddenPause: false, bound: false };
 
 function isAmbientMode() { return State.mode === 'frame' || State.mode === 'live'; }
+// Calm modes have no objectives: the screensavers plus Zen Drive. They get a clear road (no
+// obstacles, hazards or mission props) and no near-miss rewards.
+function isCalmMode() { return State.mode === 'zen' || isAmbientMode(); }
 function ambientCruise(maxMs) {
   if (State.mode === 'live') return Math.min(maxMs, LIVE.pace);
   if (State.mode === 'frame') return Math.min(maxMs * 0.62, AMBIENT_CRUISE_MS);
@@ -23,7 +26,7 @@ function enterAmbient() {
   document.body.classList.toggle('ambient', on);
   document.body.classList.toggle('live', State.mode === 'live');
   document.body.classList.remove('ambient-hud', 'ambient-idle');
-  if (propsGroup) propsGroup.visible = !on;          // no mission props on a screensaver road
+  if (propsGroup) propsGroup.visible = !isCalmMode();   // no mission props on a zen / screensaver road
   if (!on) return;
   resetDirector();
   AMB.idleT = 0;

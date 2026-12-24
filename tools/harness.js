@@ -98,7 +98,8 @@ vm.createContext(sandbox);
 
 // Load game.js + the feature modules in the same order index.html does (shared global scope).
 const MODULES = ['game.js', 'js/origin.js', 'js/daynight.js', 'js/weather.js', 'js/layout.js', 'js/layout-pieces.js',
-                 'js/billboards.js', 'js/director.js', 'js/ambient.js', 'js/live.js'];
+                 'js/billboards.js', 'js/director.js', 'js/ambient.js', 'js/live.js', 'js/horizon.js', 'js/locations.js', 'js/worldcode.js', 'js/verge.js', 'js/carlights.js',
+                 'js/craft.js', 'js/cottage.js', 'js/water.js', 'js/atmos.js', 'js/postfx.js', 'js/flora.js', 'js/dock.js'];
 let code = MODULES.map(f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n;\n');
 // expose internals + a season/vehicle setter (they're lexical consts/lets in game.js)
 code += `
@@ -143,7 +144,7 @@ code += `
       for (const off of [2, 8, 16, 28, 45, 70]) {
         for (const side of [1, -1]) {
           const wx = sp.x + sp.nx * side * off, wz = sp.z + sp.nz * side * off;
-          const err = Math.abs(heightFromPath(sp.y, off, wx, wz) - heightAt(wx, wz));
+          const err = Math.abs(heightFromPath(sp.y, side * off, wx, wz, s) - heightAt(wx, wz));   // s: river channels included
           if (err > maxErr) maxErr = err;
         }
       }
@@ -214,6 +215,13 @@ code += `
   skyFactors, liveSeat, liveTargetS, liveHour, liveSeed, utcYmd, integratePath, weatherKindAt,
   sanitizeBillboardMsg, billboardCopy, isAmbientMode, NIGHT_MATS, nextShot, DIR,
   setTOD: (v) => setTimeOfDay(v), setRouteSeed: (v) => { ROUTE_SEED = v; },
+  noise3, rockRadius, riverCut, riverBed: () => _riverBed, riverCenter, baseElevationAt, heightFromPath, samplePath, floraAt, gradeLook, shaftStrength,
+  fireflyLevel, mistLevel, skyFactors, setArtStyle, artStyle: () => Settings.artStyle, RIVER_BED, FLORA_NEAR, inRiverZone, layoutPools: () => LAYOUT.pools,
+  switchWorld, switchTimeOfDay, dockAllowed, DN, selectedSeasonNow: () => selectedSeason, selectedVehicleNow: () => selectedVehicle,
+  CARLIGHTS, LOC, LOCATIONS, setLocation, SEA_Y, SEA_BED, shoreStart, isCalmMode, sceneryPool: () => sceneryPool,
+  ROAD_STYLES, ROUTE, WORLD, encodeWorld, parseWorldCode, setRoadStyle, pinWorld, curvatureAt, elevationAt,
+  roadWidth: () => ROAD_WIDTH,
+  VERGE, wallAt, treeAt, baseElevationAt, vergeCollide, WALL_SEG, WALL_OFF, TREE_GAP, WALL_BREAK_MS,
   steerTo: (bias) => { const i = nearestPathInfo(State.carX, State.carZ); State.heading = Math.atan2(i.hx, i.hz) + i.lateral * 0.02 + (bias || 0); }
 };`;
 
@@ -250,7 +258,7 @@ try {
 } catch (e) { check('height-equivalence check ran', false); console.error(e.stack || e); }
 
 const SEASONS = ['summer', 'spring', 'winter', 'monsoon', 'desert'];
-const VEHS = ['car', 'bike', 'truck'];
+const VEHS = ['car', 'bike', 'truck', 'coupe'];
 
 function resetKeys(k) { for (const p in k) k[p] = false; }
 
@@ -655,6 +663,234 @@ try {
   const clean = G.sanitizeBillboardMsg('Hi\u0000\u0007 there\n' + 'x'.repeat(80));
   check(`billboards: message sanitised + capped (${JSON.stringify(clean.slice(0, 20))}…, ${clean.length} chars)`, clean.length <= 40 && !/[\u0000-\u001f]/.test(clean));
 } catch (e) { check('daynight/billboards: check ran', false); console.error(e.stack || e); }
+
+// Road styles + world codes (kept last: these runs must not shift the shared RNG of the tests above).
+try {
+  const shape = () => { let c = 0, lo = 1e9, hi = -1e9; for (let s = 0; s < 20000; s += 4) { c = Math.max(c, Math.abs(G.curvatureAt(s))); const y = G.elevationAt(s); lo = Math.min(lo, y); hi = Math.max(hi, y); } return { c, relief: hi - lo }; };
+  const run = (style, mode) => { G.setRoadStyle(style); G.setMode(mode || 'zen'); G.startGame(); return Object.assign(shape(), { w: G.roadWidth() }); };
+  const st = run('straight'), ca = run('casual'), no = run('normal'), wi = run('winding');
+  check(`styles: bends tighten straight < casual < normal < winding (${[st, ca, no, wi].map(r => r.c.toFixed(4)).join(' < ')})`, st.c < ca.c && ca.c < no.c && no.c < wi.c);
+  check(`styles: straight is flatter than winding (relief ${st.relief.toFixed(0)}m < ${wi.relief.toFixed(0)}m)`, st.relief < wi.relief);
+  check(`styles: road width follows the style (${st.w}/${ca.w}/${no.w}/${wi.w})`, st.w === 16 && ca.w === 14 && no.w === 13 && wi.w === 10);
+  check('styles: "Normal" leaves the original route maths untouched', G.ROUTE.curvAmp === 1 || (run('normal'), G.ROUTE.curvAmp === 1 && G.ROUTE.curvFreq === 1 && G.ROUTE.curvMax === 0.006 && G.ROUTE.elevAmp === 1));
+
+  check('codes: round-trip', JSON.stringify(G.parseWorldCode(G.encodeWorld('winding', 123456))) === JSON.stringify({ style: 'winding', seed: 123456, loc: 'hills' }));
+  check('codes: pasted link + lower case accepted', (G.parseWorldCode('https://x.test/index.html#w-2n9c') || {}).seed === parseInt('2N9C', 36));
+  check('codes: junk, out-of-range seed and non-strings rejected', ['', 'X-12', 'W-', 'W-ZZZZZ', 'W-ZZZZ', 'W 12', '<b>', 'N-1-2'].every(c => G.parseWorldCode(c) === null) && G.parseWorldCode(null) === null && G.parseWorldCode(42) === null);
+
+  G.setRoadStyle('winding'); G.pinWorld(4242); G.setMode('zen'); G.startGame();
+  check(`codes: pinned seed drives the run (${G.routeSeed()}, code ${G.WORLD.activeCode})`, G.routeSeed() === 4242 && G.WORLD.activeCode === 'W-39U');
+  G.setMode('timetrial'); G.startGame();
+  check('codes: time trial ignores style + pin (fixed track, 13m road, no code)', G.routeSeed() !== 4242 && G.roadWidth() === 13 && G.ROUTE.curvMax === 0.006 && G.WORLD.activeCode === '');
+  G.pinWorld(null);
+
+  // autodrive must hold the lane on every style (winding is the hard one: 62m-radius bends on a 10m road)
+  for (const style of ['straight', 'casual', 'normal', 'winding']) {
+    G.setVehicle('car'); G.setSeason('summer'); G.setRoadStyle(style); G.setMode('zen'); G.startGame();
+    resetKeys(G.keys);
+    let worst = 0, top = 0;
+    for (let i = 0; i < 7200; i++) {                       // 2 minutes
+      G.update(1 / 60);
+      if (i > 120) worst = Math.max(worst, Math.abs(G.nearestPathInfo(G.State.carX, G.State.carZ).lateral));
+      top = Math.max(top, G.State.speed);
+    }
+    check(`autodrive/${style}: stays in lane for 2 min (worst ${worst.toFixed(2)}m off centre < ${(G.roadWidth() / 2 - 1.5).toFixed(1)}m, top ${(top * 3.6).toFixed(0)} km/h, ${(G.State.distance / 1000).toFixed(1)} km)`, worst < G.roadWidth() / 2 - 1.5 && G.State.distance > 800);
+  }
+  G.setRoadStyle('normal');
+} catch (e) { check('styles/codes: ran without throwing', false); console.error(e.stack || e); }
+
+// Roadside framing (js/verge.js): pure placement, wall break/bump, tree trunks.
+try {
+  G.pinWorld(777); G.setRoadStyle('normal'); G.setVehicle('car'); G.setSeason('summer'); G.setMode('zen'); G.startGame();
+  resetKeys(G.keys);
+  const hw = G.roadWidth() / 2, wl = hw + G.WALL_OFF, N = 5000;
+  let walls = 0, townWalls = 0, riverWalls = 0, trees = 0, close = 0;
+  for (let i = 0; i < N; i++) for (const sd of [1, -1]) {
+    const s = (i + 0.5) * G.WALL_SEG;
+    if (G.wallAt(i, sd)) { walls++; if (G.regionAt(s) === 'town') townWalls++; if (Math.abs(G.elevationAt(s) - G.baseElevationAt(s)) > 1.5) riverWalls++; }
+    const t = G.treeAt(i, sd); if (t) { trees++; if (t.lat < hw + 4.5) close++; }
+  }
+  check(`verge: walls line part of the road, not all of it (${(walls / N / 2 * 100).toFixed(0)}% of 20 km)`, walls > N * 0.3 && walls < N * 1.6);
+  check(`verge: no walls in towns or on river bridges (${townWalls}, ${riverWalls})`, townWalls === 0 && riverWalls === 0);
+  check(`verge: trees come in avenues (${(trees / N / 2 * 100).toFixed(0)}% of stations), none inside the wall line (${close})`, trees > N * 0.2 && trees < N * 1.5 && close === 0);
+  const sig = () => { let a = ''; for (let i = 100; i < 400; i++) a += (G.wallAt(i, 1) ? 1 : 0) + (G.treeAt(i, -1) ? 'T' : '.'); return a; };
+  const s1 = sig(); G.startGame(); const same = sig() === s1;
+  G.pinWorld(778); G.startGame(); const differs = sig() !== s1;
+  check('verge: same world code → same walls + trees; another code → different', same && differs);
+
+  // drive the lateral coordinate across a wall: fast breaks it, slow is held back
+  const S = G.State, at = (idx, lat) => { const sp = G.samplePath((idx + 0.5) * G.WALL_SEG); S.carX = sp.x + sp.nx * lat; S.carZ = sp.z + sp.nz * lat; return G.nearestPathInfo(S.carX, S.carZ); };
+  let wi = 20; while (!(G.wallAt(wi, 1) && G.wallAt(wi + 1, 1) && G.wallAt(wi - 1, 1)) && wi < 120) wi++;
+  G.VERGE.prevLat = wl - 0.4; S.speed = 20; G.vergeCollide(at(wi, wl + 0.4));
+  check(`verge: hitting a wall at speed breaks it and costs speed (${S.speed.toFixed(1)} m/s, ${G.VERGE.broken.size} segments)`, G.VERGE.broken.has(wi * 2) && G.VERGE.broken.size === 2 && S.speed < 15);
+  G.VERGE.prevLat = wl - 0.4; S.speed = 20; G.vergeCollide(at(wi, wl + 0.4));
+  check('verge: a broken wall no longer slows the car', S.speed === 20);
+  let wj = wi + 3; while (!G.wallAt(wj, 1) && wj < 200) wj++;
+  G.VERGE.prevLat = wl - 0.4; S.speed = 3; G.vergeCollide(at(wj, wl + 0.4));
+  const latAfter = G.nearestPathInfo(S.carX, S.carZ).lateral;
+  check(`verge: a slow nudge is held back by the wall (lateral ${latAfter.toFixed(2)} < ${wl.toFixed(2)})`, latAfter < wl && !G.VERGE.broken.has(wj * 2) && S.speed < 3);
+
+  const T = G.VERGE.trees; let ti = -1;
+  for (let i = 0; i < T.r.length; i += 2) if (T.r[i] > 0 && T.idx[i] * G.TREE_GAP > 40) { ti = i; break; }
+  S.carX = T.x[ti] + 0.3; S.carZ = T.z[ti] + 0.2; S.speed = 12;
+  const pj = G.nearestPathInfo(S.carX, S.carZ); G.VERGE.prevLat = pj.lateral; G.vergeCollide(pj);
+  const gap = Math.hypot(S.carX - T.x[ti], S.carZ - T.z[ti]);
+  check(`verge: tree trunks are solid (car pushed out to ${gap.toFixed(2)}m)`, ti >= 0 && gap > 1.4 + T.r[ti] - 1e-6 && S.speed < 12);
+  G.pinWorld(null);
+} catch (e) { check('verge: ran without throwing', false); console.error(e.stack || e); }
+
+// Zen is calm: no on-road obstacles, no mission props; fences give way to the stone walls.
+try {
+  G.pinWorld(777); G.setLocation('hills'); G.setRoadStyle('normal'); G.setVehicle('car'); G.setSeason('summer');
+  const onRoad = ['barricade', 'haybale', 'crate', 'barrel', 'ramp', 'oil', 'puddle', 'mud'];
+  const shown = () => G.sceneryPool().filter(o => onRoad.includes(o.kind) && !o.hidden).length;
+  G.setMode('zen'); G.startGame(); resetKeys(G.keys);
+  for (let i = 0; i < 600; i++) G.update(1 / 60);
+  const zenShown = shown(), zenCalm = G.isCalmMode();   // calm ⇒ props hidden + not updated (stub meshes can't show .visible)
+  const fences = G.sceneryPool().filter(o => o.kind === 'fence' && !o.hidden);
+  const clash = fences.filter(o => G.wallAt(Math.floor(o.s / G.WALL_SEG), o.side)).length;
+  G.setMode('challenge'); G.startGame(); G.update(1 / 60);
+  check(`zen: clear road (${zenShown} obstacles shown); challenge keeps them (${shown()})`, zenShown === 0 && zenCalm && shown() > 0 && !G.isCalmMode());
+  check(`fences: none stand beside a stone wall (${clash} of ${fences.length} visible)`, clash === 0);
+} catch (e) { check('zen calm: ran without throwing', false); console.error(e.stack || e); }
+
+// Locations (js/locations.js): hills untouched, coast has a sea side, alpine is steeper.
+try {
+  const begin = (loc, style, mode) => { G.setLocation(loc); G.setRoadStyle(style || 'normal'); G.pinWorld(777); G.setVehicle('car'); G.setSeason('summer'); G.setMode(mode || 'zen'); G.startGame(); resetKeys(G.keys); };
+  const lowest = () => { let lo = 1e9; for (let s = 0; s < 20000; s += 4) lo = Math.min(lo, G.elevationAt(s)); return lo; };
+  const ground = (lat) => { let lo = 1e9, hi = -1e9, rise = 0; for (let s = 40; s < 520; s += 12) { const sp = G.samplePath(s), y = G.heightAt(sp.x + sp.nx * lat, sp.z + sp.nz * lat); lo = Math.min(lo, y); hi = Math.max(hi, y); rise = Math.max(rise, Math.abs(y - sp.y)); } return { lo, hi, rise }; };
+
+  begin('hills');
+  const hillsRise = ground(70).rise, hillsCode = G.WORLD.activeCode;
+  check(`locations: hills is the unmodified world (code ${hillsCode})`, !G.LOC.seaOn && G.LOC.relief === 1 && G.ROUTE.elevAmp === 1 && hillsCode === 'N-LL');
+
+  begin('coast');
+  const sea = ground(-(G.shoreStart() + 60)), land = ground(70), eq = G.heightEquivMaxErr();
+  check(`coast: the road stays above the sea (lowest ${lowest().toFixed(2)}m > waterline ${G.SEA_Y}m)`, lowest() > G.SEA_Y + 2);
+  check(`coast: seaward ground is seabed (${sea.lo.toFixed(2)}..${sea.hi.toFixed(2)}m), landward stays dry (min ${land.lo.toFixed(2)}m)`, Math.abs(sea.hi - (G.SEA_Y - G.SEA_BED)) < 1e-6 && Math.abs(sea.lo - sea.hi) < 1e-6 && land.lo >= G.SEA_Y + 0.6 - 1e-9);
+  check(`coast: heightFromPath still matches heightAt (max err ${eq.toFixed(3)}m < 0.5m)`, eq < 0.5);
+  let seaTrees = 0, landTrees = 0; for (let i = 0; i < 3000; i++) { if (G.treeAt(i, -1)) seaTrees++; if (G.treeAt(i, 1)) landTrees++; }
+  check(`coast: tree line only on the landward side (${landTrees} vs ${seaTrees} seaward)`, seaTrees === 0 && landTrees > 100);
+  G.update(1 / 60);                                        // scenery visibility is decided in updateScenery
+  const wet = G.sceneryPool().filter(o => !o.hidden && o.side < 0 && (o.kind === 'tree' || o.off > G.shoreStart() + 4)).length;
+  check(`coast: no scenery standing in the water (${wet}), code ${G.WORLD.activeCode}`, wet === 0 && G.WORLD.activeCode === 'CN-LL');
+  const regs = new Set(); for (let k = 0; k < 60; k++) regs.add(G.regionAtIdx(k));
+  check(`coast: regions come from the coast set (${[...regs].join(', ')})`, [...regs].every(r => G.LOCATIONS.coast.regions.includes(r)) && regs.size >= 3);
+  // drive into the sea: the car wades (no NaN, slowed) instead of vanishing under it
+  const S = G.State, spw = G.samplePath(200); S.carX = spw.x - spw.nx * (G.shoreStart() + 60); S.carZ = spw.z - spw.nz * (G.shoreStart() + 60); S.autodrive = false; S.speed = 20;
+  for (let i = 0; i < 90; i++) G.update(1 / 60);
+  check(`coast: wading in the sea slows the car (${S.speed.toFixed(1)} m/s), nothing NaN`, Number.isFinite(S.carX) && Number.isFinite(S.speed) && S.speed < 8);
+
+  begin('alpine');
+  const alpRise = ground(70).rise;
+  check(`alpine: taller relief than hills (${alpRise.toFixed(1)}m vs ${hillsRise.toFixed(1)}m), steeper route (elevAmp ${G.ROUTE.elevAmp}), code ${G.WORLD.activeCode}`, alpRise > hillsRise * 1.5 && G.ROUTE.elevAmp > 1 && G.WORLD.activeCode === 'AN-LL');
+
+  const P = G.parseWorldCode;
+  check('codes: location letter parsed; bare codes are Rolling Hills', P('CW-39U').loc === 'coast' && P('cw-39u').style === 'winding' && P('AS-1').loc === 'alpine' && P('HN-1').loc === 'hills' && P('W-39U').loc === 'hills' && P('C-1').style === 'casual' && P('CC-1').loc === 'coast');
+  check('codes: bad location letters rejected', ['XW-1', 'CCC-1', 'WC1', 'CA-1', 'A-1'].every(c => P(c) === null));
+  check('codes: round-trip with location', JSON.stringify(P(G.encodeWorld('casual', 4242, 'coast'))) === JSON.stringify({ style: 'casual', seed: 4242, loc: 'coast' }));
+
+  begin('coast', 'normal', 'timetrial');
+  check('locations: time trial stays in Rolling Hills', G.LOC.key === 'hills' && !G.LOC.seaOn && G.ROUTE.elevAmp === 1 && G.WORLD.activeCode === '');
+
+  for (const [loc, style] of [['coast', 'winding'], ['alpine', 'winding'], ['alpine', 'normal']]) {
+    begin(loc, style);
+    let worst = 0, top = 0;
+    for (let i = 0; i < 5400; i++) {                       // 90 s
+      G.update(1 / 60);
+      if (i > 120) worst = Math.max(worst, Math.abs(G.nearestPathInfo(G.State.carX, G.State.carZ).lateral));
+      top = Math.max(top, G.State.speed);
+    }
+    check(`autodrive/${loc}/${style}: stays in lane for 90 s (worst ${worst.toFixed(2)}m < ${(G.roadWidth() / 2 - 1.5).toFixed(1)}m, top ${(top * 3.6).toFixed(0)} km/h, ${(G.State.distance / 1000).toFixed(1)} km)`, worst < G.roadWidth() / 2 - 1.5 && G.State.distance > 800);
+  }
+  G.setLocation('hills'); G.setRoadStyle('normal'); G.pinWorld(null);
+} catch (e) { check('locations: ran without throwing', false); console.error(e.stack || e); }
+
+// Scenery dock (js/dock.js): change the world mid-drive, keep the road seed and the distance.
+try {
+  G.setLocation('hills'); G.setRoadStyle('normal'); G.pinWorld(null);
+  G.setVehicle('car'); G.setSeason('summer'); G.setMode('zen'); G.startGame(); resetKeys(G.keys);
+  for (let i = 0; i < 900; i++) G.update(1 / 60);
+  const s0 = G.State.s, seed = G.routeSeed(), d0 = G.State.distance;
+  const ok1 = G.switchWorld(() => G.setSeason('winter'));
+  const kept = Math.abs(G.State.s - s0) < 8 && G.routeSeed() === seed && G.selectedSeasonNow() === 'winter';
+  for (let i = 0; i < 300; i++) G.update(1 / 60);
+  const lat = Math.abs(G.nearestPathInfo(G.State.carX, G.State.carZ).lateral);
+  check(`dock: season switch keeps seed + distance (s ${s0.toFixed(0)} → ${G.State.s.toFixed(0)}), drive continues on the road (${lat.toFixed(2)}m off centre)`, ok1 && kept && G.State.s > s0 + 50 && G.State.distance > d0 && lat < G.roadWidth() / 2 && Number.isFinite(G.State.speed));
+  const s1 = G.State.s;
+  G.switchWorld(() => { G.setLocation('coast'); G.setRoadStyle('winding'); });
+  for (let i = 0; i < 300; i++) G.update(1 / 60);
+  const lat2 = Math.abs(G.nearestPathInfo(G.State.carX, G.State.carZ).lateral);
+  check(`dock: location + road style switch rebuilds in place (coast ${G.LOC.seaOn}, ${G.roadWidth()}m road, code ${G.WORLD.activeCode}, ${lat2.toFixed(2)}m off centre)`, G.LOC.seaOn && G.roadWidth() === 10 && G.routeSeed() === seed && G.State.s > s1 && lat2 < 5);
+  G.switchWorld(() => G.setVehicle('coupe'), true);
+  for (let i = 0; i < 120; i++) G.update(1 / 60);
+  check('dock: vehicle switch mid-drive', G.selectedVehicleNow() === 'coupe' && Number.isFinite(G.State.carX));
+  G.switchTimeOfDay('night');
+  check(`dock: time of day switches without a rebuild (hour ${G.DN.hour})`, G.DN.hour !== 11 && G.routeSeed() === seed);
+  G.switchTimeOfDay('auto');
+  G.setMode('challenge'); G.startGame();
+  check('dock: not offered in Challenge (objectives would change)', G.switchWorld(() => G.setSeason('desert')) === false && G.selectedSeasonNow() !== 'desert');
+  G.setLocation('hills'); G.setRoadStyle('normal'); G.setSeason('summer'); G.setVehicle('car');
+} catch (e) { check('dock: ran without throwing', false); console.error(e.stack || e); }
+
+// Brake lights (js/carlights.js): lit by the pedal and by autodrive slowing, off when cruising.
+try {
+  G.setVehicle('car'); G.setSeason('summer'); G.setMode('practice'); G.startGame(); resetKeys(G.keys);
+  G.keys.up = true; for (let i = 0; i < 400; i++) { G.followRoad(); G.update(1 / 60); }
+  const cruising = G.CARLIGHTS.braking;
+  G.keys.up = false; G.keys.brake = true; for (let i = 0; i < 10; i++) G.update(1 / 60);
+  const pedal = G.CARLIGHTS.braking;
+  G.keys.brake = false; for (let i = 0; i < 30; i++) G.update(1 / 60);
+  check(`lights: brake lamps follow the pedal (cruising ${cruising}, braking ${pedal}, released ${G.CARLIGHTS.braking})`, !cruising && pedal && !G.CARLIGHTS.braking);
+} catch (e) { check('lights: ran without throwing', false); console.error(e.stack || e); }
+
+// Graphics pass: displaced rock noise, the river channel, undergrowth rules, grade + shafts,
+// particle gates, the PBR art style.
+try {
+  G.setVehicle('car'); G.setSeason('summer'); G.setLocation('hills'); G.setMode('zen'); G.startGame();
+  let lo = 1, hi = 0, same = true;
+  for (let i = 0; i < 400; i++) { const v = G.noise3(i * 0.37, i * 0.11 - 3, i * 0.23); lo = Math.min(lo, v); hi = Math.max(hi, v); same = same && v === G.noise3(i * 0.37, i * 0.11 - 3, i * 0.23); }
+  check(`craft: 3-D noise stays in 0..1 and is repeatable (${lo.toFixed(2)}–${hi.toFixed(2)})`, lo >= 0 && hi <= 1 && hi - lo > 0.5 && same);
+  let rmin = 9, rmax = 0;
+  for (let i = 0; i < 300; i++) { const a = i * 0.7, b = i * 0.31, r = G.rockRadius(Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 3); rmin = Math.min(rmin, r); rmax = Math.max(rmax, r); }
+  check(`craft: boulder displacement keeps a solid core and real relief (radius ${rmin.toFixed(2)}–${rmax.toFixed(2)})`, rmin > 0.45 && rmax < 1.5 && rmax - rmin > 0.2);
+
+  const rc = G.riverCenter(0), hw = G.roadWidth() / 2;
+  const inChannel = G.riverCut(rc, hw + 12, false), onDeck = G.riverCut(rc, 0, false), underDeck = G.riverCut(rc, 0, true);
+  check(`river: channel is cut beside the bridge (${inChannel}), not on the deck you drive (${onDeck}), but under it for the terrain mesh (${underDeck})`, inChannel === 1 && onDeck === 0 && underDeck === 1);
+  check('river: no cut away from a crossing, beyond the waterfall or past the downstream end', G.riverCut(rc + 120, hw + 12, true) === 0 && G.riverCut(rc, 60, true) === 0 && G.riverCut(rc, -400, true) === 0);
+  const sp = G.samplePath(rc, {}), lat = -(hw + 12), wx = sp.x + sp.nx * lat, wz = sp.z + sp.nz * lat;
+  const cut = G.heightFromPath(sp.y, lat, wx, wz, rc), uncut = G.heightFromPath(sp.y, lat, wx, wz);
+  check(`river: ground in the channel drops to the bed, ${G.RIVER_BED} m under the water line (${uncut.toFixed(1)} → ${cut.toFixed(1)})`, Math.abs(cut - (G.baseElevationAt(rc) - G.RIVER_BED)) < 1e-6 && cut < uncut - 1);
+  check('river: scenery and set-pieces keep out of the channel and off the waterfall cliff', G.inRiverZone(rc, -20) && G.inRiverZone(rc, 45) && !G.inRiverZone(rc + 200, -20));
+
+  let grown = 0, bad = 0, stable = true; const kinds = new Set();
+  for (let i = 0; i < 3000; i++) for (const side of [1, -1]) {
+    const p = G.floraAt(i, side, 1.3); if (!p) continue;
+    grown++; kinds.add(p.type);
+    if (p.lat < hw + G.FLORA_NEAR || G.inRiverZone(p.along, side * p.lat) || p.scale <= 0) bad++;
+    const q = G.floraAt(i, side, 1.3); stable = stable && q.along === p.along && q.lat === p.lat && q.yaw === p.yaw;
+  }
+  check(`flora: ${grown} plants over 3.9 km, three kinds, all behind the verge and out of rivers, repeatable`, grown > 800 && kinds.size === 3 && bad === 0 && stable);
+
+  const day = G.gradeLook(G.skyFactors(12, {}), false, {}), night = G.gradeLook(G.skyFactors(0, {}), false, {}), dusk = G.gradeLook(G.skyFactors(17.6, {}), false, {});
+  check('grade: night cools the shadows, dusk warms the highlights, the flat style gets a lighter touch',
+    night.shadow[2] > day.shadow[2] && dusk.high[0] > day.high[0] && night.sat < day.sat && G.gradeLook(G.skyFactors(12, {}), true, {}).contrast < day.contrast);
+  const fd = G.skyFactors(17.6, {}), fn = G.skyFactors(0, {});
+  check('shafts: on with the sun in frame at dusk, off when it is behind the camera, off screen, clouded out or set',
+    G.shaftStrength(0.5, 0.6, true, fd, 0) > 0.5 && G.shaftStrength(0.5, 0.6, false, fd, 0) === 0 && G.shaftStrength(1.9, 0.6, true, fd, 0) === 0 &&
+    G.shaftStrength(0.5, 0.6, true, fd, 1) < G.shaftStrength(0.5, 0.6, true, fd, 0) * 0.3 && G.shaftStrength(0.5, 0.6, true, fn, 0) === 0);
+  check('atmos: fireflies only on warm dry nights; mist at dusk, never in the desert',
+    G.fireflyLevel(1, 'summer', 0) === 1 && G.fireflyLevel(0, 'summer', 0) === 0 && G.fireflyLevel(1, 'winter', 0) === 0 && G.fireflyLevel(1, 'summer', 1) === 0 &&
+    G.mistLevel(fd, 'summer', 1) > G.mistLevel(G.skyFactors(12, {}), 'summer', 1) && G.mistLevel(fd, 'desert', 2) === 0);
+
+  G.setArtStyle('real'); G.startGame();
+  for (let i = 0; i < 300; i++) G.update(1 / 60);
+  check(`art: Realistic (PBR) style is accepted and drives (${G.artStyle()}, s ${G.State.s.toFixed(0)})`, G.artStyle() === 'real' && G.State.s > 20 && Number.isFinite(G.State.carX));
+  G.setArtStyle('nope');
+  check('art: unknown styles are rejected', G.artStyle() === 'real');
+  G.setArtStyle('cel');
+} catch (e) { check('graphics: ran without throwing', false); console.error(e.stack || e); }
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

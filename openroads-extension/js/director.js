@@ -28,7 +28,7 @@ function placeRoadsideCam() {
   const s = State.s + 55 + Math.abs(State.speed) * 1.6;
   const sp = samplePath(s, _sp), off = ROAD_WIDTH / 2 + 4.5;
   const x = sp.x + sp.nx * DIR.side * off, z = sp.z + sp.nz * DIR.side * off;
-  DIR.anchor.set(x, heightFromPath(sp.y, off, x, z) + 1.5, z);
+  DIR.anchor.set(x, heightFromPath(sp.y, DIR.side * off, x, z, s) + 1.5, z);
 }
 
 // Target camera position + look-at for the current shot; returns the follow lerp rate.
