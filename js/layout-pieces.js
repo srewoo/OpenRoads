@@ -8,11 +8,10 @@
 // ---------------------------------------------------------------------------
 const HOUSE_WALLS = [0xe9dcc4, 0xc9d6e2, 0xf0d2b0, 0xd9e4cf, 0xe6c7c0, 0xf2ead8, 0xb9c9d6];
 const HOUSE_ROOFS = [0x8a4a3a, 0x5a5f6a, 0x7a5a3c, 0x3f5a6e, 0x9a5b3c];
-let _houseTex = null;
 
 function buildPiece(kind, S) {
   switch (kind) {
-    case 'house': return makeHouse();
+    case 'house': return makeCottage();        // js/cottage.js
     case 'lamp': return makeLampPair();
     case 'billboard': return makeBillboard();
     case 'barn': return makeBarn();
@@ -25,38 +24,6 @@ function buildPiece(kind, S) {
   }
 }
 const box = (w, h, d, mat, x, y, z) => { const m = new THREE.Mesh(sGeo('BoxGeometry', w, h, d), mat); m.position.set(x || 0, y || 0, z || 0); return m; };
-
-// Shared house wall texture: white wall + window grid, plus a matching emissive mask.
-function houseTextures() {
-  if (_houseTex) return _houseTex;
-  const mk = () => { const c = document.createElement('canvas'); c.width = 128; c.height = 64; return c; };
-  const cv = mk(), mv = mk(), x = cv.getContext('2d'), m = mv.getContext('2d');
-  x.fillStyle = '#ffffff'; x.fillRect(0, 0, 128, 64); m.fillStyle = '#000'; m.fillRect(0, 0, 128, 64);
-  [[14, 18], [50, 18], [86, 18]].forEach(([wx, wy], i) => {
-    x.fillStyle = '#3a4652'; x.fillRect(wx - 2, wy - 2, 28, 26);
-    x.fillStyle = '#9fc0d4'; x.fillRect(wx, wy, 24, 22);
-    if (i !== 1) { m.fillStyle = '#ffcf80'; m.fillRect(wx, wy, 24, 22); }   // two of three rooms lit at night
-  });
-  const t = new THREE.CanvasTexture(cv), mt = new THREE.CanvasTexture(mv);
-  t.userData = { shared: true }; mt.userData = { shared: true };   // r128 textures have no userData by default
-  _houseTex = { map: t, mask: mt };
-  return _houseTex;
-}
-
-function makeHouse() {
-  const g = new THREE.Group(), T = houseTextures();
-  const wall = nightGlow(surf(0xffffff, { map: T.map }), T.mask, 0xffffff, 0.9);
-  const body = new THREE.Mesh(sGeo('BoxGeometry', 7, 3.6, 5.5), wall); body.position.y = 1.8; body.castShadow = true; g.add(body);
-  const roofMat = surf(HOUSE_ROOFS[0]);
-  // gable roof: a 3-sided cylinder laid along Z (ridge runs away from the road), apex up, squashed
-  const roof = new THREE.Mesh(sGeo('CylinderGeometry', 4.27, 4.27, 6, 3), roofMat);
-  roof.rotation.x = -Math.PI / 2; roof.scale.set(1, 1, 0.5); roof.position.y = 4.67; roof.castShadow = true; g.add(roof);
-  g.add(box(0.9, 1.9, 0.15, sMat(0x6b4a34), 1.6, 0.95, 2.8));        // door (faces the road)
-  g.add(box(0.7, 1.6, 0.7, sMat(0x8a8f96), -2.2, 5.2, -0.6));         // chimney
-  g.add(box(0.12, 0.8, 7.5, sMat(0xf2efe6), -4.2, 0.4, 0));            // picket fence (side)
-  g.userData = { sink: 0.2, colliders: [[0, 0, 3.6]], wallMat: wall, roofMat };
-  return g;
-}
 
 function makeLampPair() {
   const g = new THREE.Group(), hw = ROAD_WIDTH / 2 + 1.3;
@@ -123,22 +90,22 @@ function makeGrove(S) {
 }
 
 // Distant peak (or a flat-topped mesa in the desert) — sells scale on the horizon.
+let _peakN = 0;
 function makeMountain(S) {
   const g = new THREE.Group(), desert = selectedSeason === 'desert';
-  const rock = new THREE.Color(desert ? 0xc98b5e : 0x8b8f88).lerp(new THREE.Color(S.fog), 0.28).getHex();
-  const geo = desert ? sGeo('CylinderGeometry', 0.72, 1, 1, 8) : sGeo('ConeGeometry', 1, 1, 7);
-  const body = new THREE.Mesh(geo, sMat(rock)); body.position.y = 0.5; g.add(body);
-  if (!desert) {
-    const cap = new THREE.Mesh(sGeo('ConeGeometry', 0.36, 0.36, 7), sMat(selectedSeason === 'monsoon' ? 0x9fb39a : 0xf4f6f8));
-    cap.position.y = 0.82; g.add(cap);
-  }
+  const rock = new THREE.Color(desert ? 0xc98b5e : 0x6f767c).lerp(new THREE.Color(S.fog), 0.16).getHex();
+  // noise-displaced flanks with the snow line baked into vertex colours (js/craft.js)
+  const cap = desert ? null : (selectedSeason === 'monsoon' ? 0x9fb39a : 0xf4f6f8);
+  const body = new THREE.Mesh(peakGeometry(++_peakN, rock, cap, desert), sMat(0xffffff, { vertexColors: true, rough: 0.95 }));
+  g.add(body);
   g.userData = { facing: 'free', sink: 4, scaleNode: g };
   return g;
 }
 
 function makeLakeSet(S) {
   const g = new THREE.Group(), frozen = selectedSeason === 'winter';
-  const water = new THREE.Mesh(sGeo('CircleGeometry', 26, 28), sMat(frozen ? 0xcfe3ef : 0x5fa8d6, { transparent: true, opacity: 0.88 }));
+  const water = new THREE.Mesh(sGeo('CircleGeometry', 26, 28), frozen ? sMat(0xcfe3ef, { transparent: true, opacity: 0.88 })
+    : waterSurface(0x5fa8d6, { opacity: 0.88, mode: 'uv', size: [52, 52], edge: 'rim', flow: [0.3, 0.18] }));
   water.rotation.x = -Math.PI / 2; water.position.y = 0.08; g.add(water);
   const shore = new THREE.Mesh(sGeo('RingGeometry', 26, 29, 28), sMat(new THREE.Color(S.ground).offsetHSL(0, -0.1, 0.08).getHex()));
   shore.rotation.x = -Math.PI / 2; shore.position.y = 0.06; g.add(shore);
@@ -212,9 +179,10 @@ function restylePiece(it, c) {
   if (it.kind === 'house') {
     ud.wallMat.color.setHex(HOUSE_WALLS[Math.floor(h(301) * HOUSE_WALLS.length) % HOUSE_WALLS.length]);
     ud.roofMat.color.setHex(HOUSE_ROOFS[Math.floor(h(302) * HOUSE_ROOFS.length) % HOUSE_ROOFS.length]);
+    cottageHome(it.mesh, h(306));
   } else if (it.kind === 'mountain') {
     const r = 42 + h(303) * 30, ht = 55 + h(304) * 60;
-    it.mesh.scale.set(r, selectedSeason === 'desert' ? ht * 0.45 : ht, r);
+    it.mesh.scale.set(r, (selectedSeason === 'desert' ? ht * 0.45 : ht) * (LOC.def.peakH || 1), r);
   } else if (it.kind === 'billboard') {
     drawBillboard(ud.canvas, ud.tex, c, it.s);
   } else if (it.kind === 'turbine') {

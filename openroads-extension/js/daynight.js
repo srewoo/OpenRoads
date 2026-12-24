@@ -43,14 +43,14 @@ function startHour() {
 }
 
 function captureDayBase(S) {
-  const top = S.skyTop != null ? new THREE.Color(S.skyTop) : new THREE.Color(S.sky).offsetHSL(0, 0.18, -0.06);
+  const { top, horizon } = skyColors(S);
   const cm = cloudGroup && cloudGroup.userData.mat;
   DN.base = {
     fog: scene.fog.color.clone(), fogDensity: scene.fog.density,
     sun: sunLight.color.clone(), sunInt: sunLight.intensity,
     amb: ambLight.color.clone(), ambInt: ambLight.intensity,
     hemiSky: hemiLight.color.clone(), hemiInt: hemiLight.intensity,
-    top, horizon: new THREE.Color(S.sky).offsetHSL(0, 0.06, 0.10),
+    top, horizon,
     cloud: cm ? cm.color.clone() : null, cloudOp: cm ? cm.opacity : 0.8,
     particles: S.particles || null, name: S.name
   };
@@ -130,6 +130,7 @@ function applyDayNight() {
   const hor = _dc[3].copy(B.horizon).lerp(_dc[1].setHex(0xb4bcc6), W.cloud * 0.35)
     .lerp(_dc[1].setHex(DUSK.horizon), f.dusk * 0.7).lerp(_dc[1].setHex(NIGHT.horizon), f.night);
   paintSky(top, hor, fog);
+  updateEnvMap(top, hor, fog);          // PBR reflections follow the sky (no-op in the other styles)
   applySkyBodies(f, W);
   for (const n of NIGHT_MATS) n.mat.emissiveIntensity = n.max * f.glow;
 }

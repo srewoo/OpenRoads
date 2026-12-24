@@ -38,7 +38,13 @@ function pathNodeAt(s, x, z, head) {
 
 // Rebuild the path buffer around the live position with ORIGIN = its true absolute coords.
 function liveSeat(ms) {
-  const sCar = Math.floor(liveTargetS(ms) / PATH_DS) * PATH_DS;
+  seatAt(liveTargetS(ms), LIVE.speed);
+  LIVE.ymd = utcYmd(ms); LIVE.pace = LIVE.speed; LIVE.checkT = 1;
+}
+// Put the car on the road at arc-length s, moving at `speed`, on a world that buildWorld has
+// just laid out from s = 0 (State.s must still be 0). Also used by the in-drive scenery dock.
+function seatAt(s, speed) {
+  const sCar = Math.max(0, Math.floor(s / PATH_DS) * PATH_DS);
   const a = integratePath(sCar - PATH_BEHIND - PATH_DS * 2);
   ORIGIN.x = a.x; ORIGIN.z = a.z;                       // local (0,0) == that node's absolute spot
   PATH.nodes = [pathNodeAt(a.s, 0, 0, a.head)];
@@ -48,10 +54,9 @@ function liveSeat(ms) {
   const sp = samplePath(sCar);
   State.s = sCar; _npiHintS = sCar;
   State.carX = sp.x; State.carZ = sp.z; State.heading = Math.atan2(sp.hx, sp.hz);
-  State.speed = LIVE.speed; State.vx = sp.hx * LIVE.speed; State.vz = sp.hz * LIVE.speed;
+  State.speed = speed; State.vx = sp.hx * speed; State.vz = sp.hz * speed;
   if (vehicleGroup) vehicleGroup.position.set(sp.x, sp.y, sp.z);
   camera.position.set(sp.x - sp.hx * 11, sp.y + 5.2, sp.z - sp.hz * 11);
-  LIVE.ymd = utcYmd(ms); LIVE.pace = LIVE.speed; LIVE.checkT = 1;
   primeLayout();                                        // spawn set-pieces + terrain over their pads
 }
 

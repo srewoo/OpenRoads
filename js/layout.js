@@ -79,7 +79,7 @@ function regionIdx(s) { return Math.floor(s / REGION_LEN); }
 // Pure + never the same region twice in a row: even stretches hash freely; odd stretches pick
 // from the set minus both (pure) even neighbours. Every set has >= 4 regions, so >= 2 remain.
 function regionAtIdx(k) {
-  const set = REGION_SETS[selectedSeason] || REGION_SETS.summer, n = set.length;
+  const set = locRegionSet(REGION_SETS[selectedSeason] || REGION_SETS.summer), n = set.length;
   const even = (j) => Math.floor(lhash(j, 3) * n) % n;
   if ((k & 1) === 0) return set[even(k)];
   const a = even(k - 1), b = even(k + 1), opts = [];
@@ -87,15 +87,25 @@ function regionAtIdx(k) {
   return set[opts[Math.floor(lhash(k, 5) * opts.length) % opts.length]];
 }
 function regionAt(s) { return regionAtIdx(regionIdx(s)); }
-function regionLabel(r) { const o = REGION_LABEL_SEASON[selectedSeason]; return (o && o[r]) || REGION_LABEL[r]; }
+// Presence chance of a set-piece kind at arc-length s: the region's weight, bent by the location.
+function pieceWeight(kind, s) { return locPieceWeight(kind, PIECES[kind].w[regionAt(s)] || 0); }
+function regionLabel(r) { const o = REGION_LABEL_SEASON[selectedSeason]; return locRegionLabel(r) || (o && o[r]) || REGION_LABEL[r]; }
 function placeName(k) { return NAME_PRE[Math.floor(lhash(k, 7) * NAME_PRE.length) % NAME_PRE.length] + NAME_SUF[Math.floor(lhash(k, 8) * NAME_SUF.length) % NAME_SUF.length]; }
 function currentRegionLabel() { if (!LAYOUT.group) return ''; const k = regionIdx(State.s); return placeName(k) + ' · ' + regionLabel(regionAtIdx(k)); }
 
 function sceneryHidden(o) {
-  if (ON_ROAD_KINDS.includes(o.kind)) return isAmbientMode();   // screensaver: clean road
+  if (ON_ROAD_KINDS.includes(o.kind)) return isCalmMode();      // zen + screensavers: clean road
+  if (o.kind === 'fence' && fenceBesideWall(o)) return true;
+  if (inRiverZone(o.s, o.side * o.off)) return true;             // nothing stands in the river or on the fall
+  if (seaHidesScenery(o)) return true;                          // coast: open sea view, nothing in the water    // the drystone wall already fences this stretch
   const keep = REGION_KEEP[regionAt(o.s)], w = keep && keep[o.kind];
   if (w === undefined) return false;
   return lhash(o.s * 0.37, o.kind.length * 13 + 1) >= w;
+}
+
+function fenceBesideWall(o) {
+  const i = Math.floor(o.s / WALL_SEG);
+  return wallAt(i - 1, o.side) || wallAt(i, o.side) || wallAt(i + 1, o.side);
 }
 
 function buildLayout(S) {
@@ -154,18 +164,20 @@ function updateLayout(dt) {
 function spawnCell(kind, c) {
   const P = PIECES[kind], ki = PIECE_KEYS.indexOf(kind) + 20;
   const s = c * P.gap + lhash(c, ki) * P.gap * 0.7;
-  const w = P.w[regionAt(s)] || 0;
+  const w = pieceWeight(kind, s);
   if (w <= 0 || lhash(c, ki + 50) >= w) return;
-  const it = LAYOUT.pools[kind].find(o => !o.active);
-  if (!it) return;                                        // pool saturated: skip (sparser, never crashes)
   const side = kind === 'lamp' ? 0 : (lhash(c, ki + 100) < 0.5 ? 1 : -1);
   const off = P.off[0] + (P.off[1] - P.off[0]) * lhash(c, ki + 150);
+  if (seaSide(side * off, P.foot)) return;                // coast: this spot is beach or water
+  if (side && (inRiverZone(s, side * off) || inRiverZone(s - P.foot, side * off) || inRiverZone(s + P.foot, side * off))) return;   // river channel
+  const it = LAYOUT.pools[kind].find(o => !o.active);
+  if (!it) return;                                        // pool saturated: skip (sparser, never crashes)
   placePiece(it, s, side, off, lhash(c, ki + 200));
   if (P.foot && !clearOfRoad(it, P.foot)) { deactivate(it); return; }
   if (P.pad) {                                            // flatten the ground, then re-seat on it
     LAYOUT.pads.push({ x: it.x, z: it.z, r: P.pad, s });
     const sp = samplePath(s, _sp);
-    it.mesh.position.y = heightFromPath(sp.y, off, it.x, it.z) - (it.mesh.userData.sink || 0);
+    it.mesh.position.y = heightFromPath(sp.y, side * off, it.x, it.z, s) - (it.mesh.userData.sink || 0);
   }
   restylePiece(it, c);
 }
@@ -173,7 +185,7 @@ function spawnCell(kind, c) {
 function placePiece(it, s, side, off, r) {
   const sp = samplePath(s, _sp), head = Math.atan2(sp.hx, sp.hz);
   const wx = sp.x + sp.nx * side * off, wz = sp.z + sp.nz * side * off;
-  const ground = side ? heightFromPath(sp.y, off, wx, wz) : sp.y - 0.15;
+  const ground = side ? heightFromPath(sp.y, side * off, wx, wz, s) : sp.y - 0.15;
   const ud = it.mesh.userData;
   it.mesh.position.set(wx, ground - (ud.sink || 0), wz);
   if (ud.facing === 'free') it.mesh.rotation.set(0, r * Math.PI * 2, 0);
