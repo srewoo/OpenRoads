@@ -1,6 +1,6 @@
 {
   "name": "openroads-extension",
-  "version": "1.5",
+  "version": "1.6",
   "description": "Free 3D driving game \u2014 cruise, drift & race scenic open roads. Time trials, ghost races, challenges, and a chill Zen mode.",
   "private": true,
   "scripts": {
